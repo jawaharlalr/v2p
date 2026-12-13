@@ -1,0 +1,63 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner() {
+      return isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    function isOwnerOnCreate() {
+      return isSignedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Admin authorization via allowlisted UID, custom claim, or /admins/{uid} document.
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.uid in [
+          'C5dnFetYnndmfzvc2RCB8rgL4jm1'
+        ] ||
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Admin registry: allow a signed-in user to read only their own entry; only admins manage list.
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    // Dynamic storefront contact, catalog, and pricing configuration.
+    match /config/{configId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Saved customer quotes: strict per-user isolation.
+    match /quotes/{quoteId} {
+      allow read, delete: if isOwner();
+      allow create: if isOwnerOnCreate();
+      allow update: if isOwner() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Customer shopping cart: strict per-user isolation.
+    match /cart/{cartId} {
+      allow read, delete: if isOwner();
+      allow create: if isOwnerOnCreate();
+      allow update: if isOwner() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Customer orders: strict customer isolation for own orders, plus admin read/update.
+    match /orders/{orderId} {
+      allow read: if isAdmin() || isOwner();
+      allow create: if isOwnerOnCreate();
+      allow update: if isAdmin() || (isOwner() && request.resource.data.userId == request.auth.uid);
+      allow delete: if isOwner();
+    }
+  }
+}

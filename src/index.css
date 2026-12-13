@@ -1,13 +1,75 @@
-body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: #FAFAFA;
+    @apply text-slate-900 font-sans antialiased selection:bg-orange-500/20 selection:text-orange-800;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4 {
+    @apply font-display tracking-tight;
+  }
 }
 
-code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
+@layer components {
+  .workshop-card {
+    @apply bg-white border border-slate-200;
+  }
+
+  .workshop-panel {
+    background-color: #F4F4F5;
+    @apply border border-slate-200;
+  }
+
+  .glass-nav {
+    @apply bg-white/85 backdrop-blur-md border-b border-slate-200;
+  }
+
+  .workshop-input {
+    @apply w-full min-h-[44px] rounded-lg bg-white border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-600;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-gradient-to-r from-[#FC5E00] to-[#FD7900] text-white font-semibold text-sm shadow-sm hover:from-[#E04D00] hover:to-[#FC5E00] active:from-[#B83D00] active:to-[#E04D00] transition-all disabled:opacity-45 disabled:pointer-events-none;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold text-sm hover:border-slate-900 hover:bg-slate-50 active:bg-zinc-100 transition-colors disabled:opacity-45 disabled:pointer-events-none;
+  }
+
+  .skeleton-shimmer {
+    background: linear-gradient(90deg, #E2E8F0 0%, #F8FAFC 45%, #CBD5E1 62%, #E2E8F0 100%);
+    background-size: 220% 100%;
+    animation: v2p-shimmer 1.25s linear infinite;
+  }
+
+  .skeleton-bar {
+    animation: v2p-bar-slide 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes v2p-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes v2p-bar-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
 }

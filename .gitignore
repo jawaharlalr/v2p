@@ -13,6 +13,13 @@
 
 # misc
 .DS_Store
+__pycache__/
+*.pyc
+/server/data/uploads/
+/server/data/jobs/
+/server/data/orders/
+/server/data/.hmac_secret
+/server/data/*.sqlite*
 .env.local
 .env.development.local
 .env.test.local

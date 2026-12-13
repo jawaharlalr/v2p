@@ -1,0 +1,10 @@
+{
+  "currency": "INR",
+  "machineHourlyRateInr": null,
+  "materialCostPerGramInr": {
+    "PLA": null,
+    "PETG": null,
+    "TPU": null
+  },
+  "notes": "Manually set machineHourlyRateInr (INR/hour) and materialCostPerGramInr (INR/gram per material) here. Leave null when unconfigured; customers cannot edit these rates and unconfigured rates will display actual slicing results with 'Pricing unavailable'."
+}
