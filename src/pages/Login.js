@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Mail,
   Lock,
@@ -7,18 +7,34 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
+  ArrowLeft,
   ArrowRight,
   Info,
 } from 'lucide-react';
 import { useAuth, formatAuthError } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
 
+function BackToHomeLink() {
+  return (
+    <div className="mb-4">
+      <Link
+        to="/"
+        className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:border-slate-900 hover:text-slate-900 transition-colors"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        <span>Back to Home</span>
+      </Link>
+    </div>
+  );
+}
+
 function SignedInAccountCard({ user, onNavigate, onLogout }) {
   const emailFallback = user.email ? user.email.split('@')[0] : 'Vision2Print User';
   const displayName = user.displayName || emailFallback;
 
   return (
-    <div className="mx-auto flex min-h-[70vh] max-w-md flex-col justify-center px-4 py-8 sm:px-6">
+    <div className="mx-auto flex min-h-[85vh] max-w-md flex-col justify-center px-4 py-8 sm:px-6">
+      <BackToHomeLink />
       <div className="workshop-card rounded-xl p-6 sm:p-8">
         <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
           <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-orange-100 text-orange-700 font-bold uppercase">
@@ -147,18 +163,11 @@ export default function Login() {
   };
 
   return (
-    <div className="mx-auto flex min-h-[78vh] max-w-md flex-col justify-center px-4 py-8 sm:px-6">
+    <div className="mx-auto flex min-h-[88vh] max-w-md flex-col justify-center px-4 py-8 sm:px-6">
+      <BackToHomeLink />
       <div className="workshop-card rounded-xl p-6 sm:p-8">
         <div className="flex flex-col items-center text-center">
           <BrandLogo variant="full" />
-          <h1 className="mt-4 text-2xl font-extrabold text-slate-900">
-            {mode === 'signin' ? 'Sign in to Vision2Print' : 'Create a Vision2Print account'}
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            {mode === 'signin'
-              ? 'Access your saved print quotes, cart, and production status.'
-              : 'Save configured mesh jobs, place orders, and track builds.'}
-          </p>
         </div>
 
         {/* Mode Toggle */}
@@ -199,9 +208,17 @@ export default function Login() {
             <div>
               <p className="font-bold">Firebase Setup Required</p>
               <p className="mt-0.5 leading-relaxed">
-                Update <code className="font-mono font-semibold">.env</code> with your Firebase
-                project credentials (<code className="font-mono">REACT_APP_FIREBASE_*</code>) and
-                restart the dev server.
+                {process.env.NODE_ENV === 'production' ? (
+                  <>
+                    Firebase environment variables (<code className="font-mono">REACT_APP_FIREBASE_*</code>) were missing during build. Add them in your hosting provider&apos;s environment variables and redeploy.
+                  </>
+                ) : (
+                  <>
+                    Update <code className="font-mono font-semibold">.env</code> with your Firebase
+                    project credentials (<code className="font-mono">REACT_APP_FIREBASE_*</code>) and
+                    restart the dev server.
+                  </>
+                )}
               </p>
             </div>
           </div>

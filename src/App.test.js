@@ -379,17 +379,22 @@ test('redirects unauthenticated users from protected /cart route to /login', asy
   render(<App />);
 
   expect(
-    await screen.findByRole('heading', { level: 1, name: /Sign in to Vision2Print/i })
+    await screen.findByRole('button', { name: /Continue with Google/i })
   ).toBeInTheDocument();
+  expect(screen.queryByText(/Sign in to Vision2Print/i)).not.toBeInTheDocument();
+  expect(
+    screen.queryByText(/Access your saved print quotes, cart, and production status\./i)
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Back to Home/i })).toHaveAttribute('href', '/');
+  expect(screen.queryByRole('navigation', { name: /Primary Navigation/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole('navigation', { name: /Mobile Bottom Navigation/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: /Contact Bar/i })).not.toBeInTheDocument();
   expect(document.querySelector('footer')).not.toBeInTheDocument();
   const loginLogos = screen.getAllByAltText(/Vision2Print — Turning your vision into physical products\./i);
   expect(loginLogos.length).toBeGreaterThanOrEqual(1);
   loginLogos.forEach((img) => {
     expect(img).toHaveAttribute('src', '/logo.png');
   });
-  expect(
-    screen.getByRole('button', { name: /Continue with Google/i })
-  ).toBeInTheDocument();
 });
 
 test('₹ pricing breakdown sums cleanly and parses STL triangles', async () => {
@@ -960,13 +965,24 @@ test('Layout renders footer only on Home route and omits it on other routes like
 
   const homeView = renderLayoutAt('/');
   expect(document.querySelector('footer')).toBeInTheDocument();
+  expect(screen.getByRole('navigation', { name: /Primary Navigation/i })).toBeInTheDocument();
+  expect(screen.getByRole('navigation', { name: /Mobile Bottom Navigation/i })).toBeInTheDocument();
   homeView.unmount();
 
-  for (const route of ['/quote', '/orders', '/cart', '/login']) {
+  for (const route of ['/quote', '/orders', '/cart']) {
     const view = renderLayoutAt(route);
     expect(document.querySelector('footer')).not.toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: /Primary Navigation/i })).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: /Mobile Bottom Navigation/i })).toBeInTheDocument();
     view.unmount();
   }
+
+  const loginView = renderLayoutAt('/login');
+  expect(document.querySelector('footer')).not.toBeInTheDocument();
+  expect(screen.queryByRole('navigation', { name: /Primary Navigation/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole('navigation', { name: /Mobile Bottom Navigation/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: /Contact Bar/i })).not.toBeInTheDocument();
+  loginView.unmount();
 });
 
 test('resolveLiveHourlyRate resolves per-material machine hourly costs with legacy scalar fallback', () => {
