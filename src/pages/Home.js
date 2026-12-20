@@ -231,12 +231,12 @@ export default function Home() {
         <div className="mt-6 grid gap-5 md:grid-cols-3">
           {materials.map((mat) => {
             const liveRate = pricing?.materialCostPerGramInr?.[mat.id];
-            const displayRate =
-              liveRate !== undefined && liveRate !== null
-                ? `${formatCurrency(liveRate)}/g`
-                : mat.pricePerGram !== undefined && mat.pricePerGram !== null
-                ? `${formatCurrency(mat.pricePerGram)}/g`
-                : 'Quote on slice';
+            let displayRate = 'Quote on slice';
+            if (liveRate !== undefined && liveRate !== null) {
+              displayRate = `${formatCurrency(liveRate)}/g`;
+            } else if (mat.pricePerGram !== undefined && mat.pricePerGram !== null) {
+              displayRate = `${formatCurrency(mat.pricePerGram)}/g`;
+            }
 
             return (
               <div

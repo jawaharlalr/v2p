@@ -28,11 +28,12 @@ export const isFirebaseConfigured =
 
 const canInitialize = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
 
-const app = canInitialize
-  ? getApps().length
-    ? getApp()
-    : initializeApp(firebaseConfig)
-  : null;
+function initFirebaseApp() {
+  if (!canInitialize) return null;
+  return getApps().length ? getApp() : initializeApp(firebaseConfig);
+}
+
+const app = initFirebaseApp();
 
 export const auth = app ? getAuth(app) : null;
 export const googleProvider = new GoogleAuthProvider();
@@ -40,13 +41,19 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 export const db = app ? getFirestore(app) : null;
 export const storage = app ? getStorage(app) : null;
 
-export let analytics = null;
+let analyticsInstance = null;
+export const getFirebaseAnalytics = () => analyticsInstance;
+
 if (app && typeof window !== 'undefined') {
-  isSupported().then((supported) => {
-    if (supported) {
-      analytics = getAnalytics(app);
-    }
-  });
+  isSupported()
+    .then((supported) => {
+      if (supported) {
+        analyticsInstance = getAnalytics(app);
+      }
+    })
+    .catch(() => {
+      // Ignore unsupported analytics environments
+    });
 }
 
 export default app;

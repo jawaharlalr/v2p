@@ -7,6 +7,23 @@ import {
 export const ALLOWED_MODEL_EXTENSIONS = ['stl', 'obj', '3mf'];
 export const MAX_MODEL_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
 
+let uniqueIdSequence = 0;
+
+/**
+ * Generates a unique local identifier using crypto.getRandomValues when available.
+ */
+export function generateUniqueId(prefix = 'id') {
+  uniqueIdSequence = (uniqueIdSequence + 1) % 100000;
+  let randomPart = uniqueIdSequence.toString(36);
+  const cryptoObj = typeof window !== 'undefined' ? window.crypto : null;
+  if (cryptoObj?.getRandomValues) {
+    const bytes = new Uint32Array(1);
+    cryptoObj.getRandomValues(bytes);
+    randomPart = bytes[0].toString(36).slice(0, 6);
+  }
+  return `${prefix}-${Date.now()}-${randomPart}`;
+}
+
 /**
  * Formats an amount exclusively using the ₹ symbol with Indian digit grouping.
  */
@@ -37,12 +54,12 @@ export function formatIndianPhoneDisplay(phoneInput) {
   const raw = String(phoneInput || '').trim();
   if (!raw) return '';
   const digits = raw.replace(/\D/g, '');
-  const local =
-    digits.length === 12 && digits.startsWith('91')
-      ? digits.slice(2)
-      : digits.length === 11 && digits.startsWith('0')
-      ? digits.slice(1)
-      : digits.slice(0, 10);
+  let local = digits.slice(0, 10);
+  if (digits.length === 12 && digits.startsWith('91')) {
+    local = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    local = digits.slice(1);
+  }
   if (local.length === 10) {
     return `+91 ${local}`;
   }
@@ -116,11 +133,11 @@ export function buildBoxMeshPositions(lengthMm = 40, widthMm = 30, heightMm = 25
 
   const arr = new Float32Array(tris.length * 9);
   let idx = 0;
-  for (let i = 0; i < tris.length; i += 1) {
-    for (let v = 0; v < 3; v += 1) {
-      arr[idx++] = tris[i][v][0];
-      arr[idx++] = tris[i][v][1];
-      arr[idx++] = tris[i][v][2];
+  for (const tri of tris) {
+    for (const vertex of tri) {
+      arr[idx++] = vertex[0];
+      arr[idx++] = vertex[1];
+      arr[idx++] = vertex[2];
     }
   }
   return arr;
@@ -175,20 +192,7 @@ function applyMat3(m, x, y, z) {
   ];
 }
 
-/**
- * Auto-orients raw CAD mesh positions onto the horizontal print bed (Y-up, seated at Y = 0)
- * by maximizing flat bed contact area, minimizing unsupported overhangs, and favoring low, broad layer strength.
- */
-export function autoOrientMeshForPrint(rawPositions) {
-  const triCount = Math.floor((rawPositions?.length || 0) / 9);
-  if (triCount === 0) {
-    return {
-      positions: buildBoxMeshPositions(40, 30, 25),
-      dimensions: { lengthMm: 40, widthMm: 30, heightMm: 25 },
-      orientationSummary: 'Seated flat on build plate',
-    };
-  }
-
+function sampleTriangleNormals(rawPositions, triCount) {
   // Sample up to 6,000 triangles to discover dominant flat face normal clusters quickly
   const stride = Math.max(1, Math.floor(triCount / 6000));
   const normalClusters = new Map();
@@ -226,11 +230,7 @@ export function autoOrientMeshForPrint(rawPositions) {
 
     sampleTris.push({ x1, y1, z1, x2, y2, z2, x3, y3, z3, unx, uny, unz, area });
 
-    // Quantize normal direction into ~10-degree bins
-    const qx = Math.round(unx * 6);
-    const qy = Math.round(uny * 6);
-    const qz = Math.round(unz * 6);
-    const key = `${qx},${qy},${qz}`;
+    const key = `${Math.round(unx * 6)},${Math.round(uny * 6)},${Math.round(unz * 6)}`;
     const prev = normalClusters.get(key);
     if (prev) {
       prev.area += area;
@@ -247,107 +247,104 @@ export function autoOrientMeshForPrint(rawPositions) {
     }
   }
 
-  // Candidate "down" directions: canonical 6 axes + top 8 flat face clusters
+  return { sampleTris, normalClusters };
+}
+
+function buildOrientationCandidates(normalClusters) {
   const candidates = [
-    [0, 0, -1], // Common CAD Z-up bottom
-    [0, -1, 0], // Common Y-up bottom
+    [0, 0, -1],
+    [0, -1, 0],
     [0, 0, 1],
     [0, 1, 0],
     [-1, 0, 0],
     [1, 0, 0],
   ];
 
-  const sortedClusters = Array.from(normalClusters.values()).sort((a, b) => b.area - a.area);
-  for (let i = 0; i < Math.min(8, sortedClusters.length); i += 1) {
-    const c = sortedClusters[i];
+  const topClusters = Array.from(normalClusters.values())
+    .sort((a, b) => b.area - a.area)
+    .slice(0, 8);
+
+  for (const c of topClusters) {
     const len = Math.hypot(c.wx, c.wy, c.wz);
-    if (len > 1e-6) {
-      const dir = [c.wx / len, c.wy / len, c.wz / len];
-      const duplicate = candidates.some(
-        (existing) =>
-          existing[0] * dir[0] + existing[1] * dir[1] + existing[2] * dir[2] > 0.992
-      );
-      if (!duplicate) candidates.push(dir);
+    if (len <= 1e-6) continue;
+    const dir = [c.wx / len, c.wy / len, c.wz / len];
+    const duplicate = candidates.some(
+      (existing) =>
+        existing[0] * dir[0] + existing[1] * dir[1] + existing[2] * dir[2] > 0.992
+    );
+    if (!duplicate) {
+      candidates.push(dir);
     }
   }
 
-  let bestMat = rotationMatrixToDown(candidates[0]);
-  let bestScore = -Infinity;
+  return candidates;
+}
 
-  for (let c = 0; c < candidates.length; c += 1) {
-    const mat = rotationMatrixToDown(candidates[c]);
-    let minX = Infinity;
-    let minY = Infinity;
-    let minZ = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    let maxZ = -Infinity;
-    let totalArea = 0;
+function scoreOrientationCandidate(sampleTris, mat) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let totalArea = 0;
 
-    // First pass: find bounding height for this orientation
-    const rotatedTris = new Array(sampleTris.length);
-    for (let i = 0; i < sampleTris.length; i += 1) {
-      const t = sampleTris[i];
-      const p1 = applyMat3(mat, t.x1, t.y1, t.z1);
-      const p2 = applyMat3(mat, t.x2, t.y2, t.z2);
-      const p3 = applyMat3(mat, t.x3, t.y3, t.z3);
-      const rn = applyMat3(mat, t.unx, t.uny, t.unz);
+  const rotatedTris = new Array(sampleTris.length);
+  for (let i = 0; i < sampleTris.length; i += 1) {
+    const t = sampleTris[i];
+    const p1 = applyMat3(mat, t.x1, t.y1, t.z1);
+    const p2 = applyMat3(mat, t.x2, t.y2, t.z2);
+    const p3 = applyMat3(mat, t.x3, t.y3, t.z3);
+    const rn = applyMat3(mat, t.unx, t.uny, t.unz);
 
-      minX = Math.min(minX, p1[0], p2[0], p3[0]);
-      minY = Math.min(minY, p1[1], p2[1], p3[1]);
-      minZ = Math.min(minZ, p1[2], p2[2], p3[2]);
-      maxX = Math.max(maxX, p1[0], p2[0], p3[0]);
-      maxY = Math.max(maxY, p1[1], p2[1], p3[1]);
-      maxZ = Math.max(maxZ, p1[2], p2[2], p3[2]);
-      totalArea += t.area;
+    minX = Math.min(minX, p1[0], p2[0], p3[0]);
+    minY = Math.min(minY, p1[1], p2[1], p3[1]);
+    minZ = Math.min(minZ, p1[2], p2[2], p3[2]);
+    maxX = Math.max(maxX, p1[0], p2[0], p3[0]);
+    maxY = Math.max(maxY, p1[1], p2[1], p3[1]);
+    maxZ = Math.max(maxZ, p1[2], p2[2], p3[2]);
+    totalArea += t.area;
 
-      rotatedTris[i] = {
-        avgY: (p1[1] + p2[1] + p3[1]) / 3,
-        maxTriY: Math.max(p1[1], p2[1], p3[1]),
-        ny: rn[1],
-        area: t.area,
-      };
-    }
+    rotatedTris[i] = {
+      avgY: (p1[1] + p2[1] + p3[1]) / 3,
+      maxTriY: Math.max(p1[1], p2[1], p3[1]),
+      ny: rn[1],
+      area: t.area,
+    };
+  }
 
-    const spanX = Math.max(0.1, maxX - minX);
-    const spanY = Math.max(0.1, maxY - minY);
-    const spanZ = Math.max(0.1, maxZ - minZ);
-    const bedTol = Math.max(0.35, spanY * 0.035);
+  const spanX = Math.max(0.1, maxX - minX);
+  const spanY = Math.max(0.1, maxY - minY);
+  const spanZ = Math.max(0.1, maxZ - minZ);
+  const bedTol = Math.max(0.35, spanY * 0.035);
 
-    let bedContactArea = 0;
-    let overhangArea = 0;
-    let comHeightWeighted = 0;
+  let bedContactArea = 0;
+  let overhangArea = 0;
+  let comHeightWeighted = 0;
 
-    for (let i = 0; i < rotatedTris.length; i += 1) {
-      const rt = rotatedTris[i];
-      comHeightWeighted += (rt.avgY - minY) * rt.area;
-      if (rt.ny < -0.94 && rt.maxTriY <= minY + bedTol) {
-        bedContactArea += rt.area;
-      } else if (rt.ny < -0.71 && rt.avgY > minY + bedTol) {
-        // Faces tilted >45 deg downward above the print bed need support
-        overhangArea += rt.area;
-      }
-    }
-
-    const normalizedComHeight =
-      totalArea > 0 ? comHeightWeighted / (totalArea * spanY) : 0.5;
-    const footprint = Math.sqrt(spanX * spanZ);
-    const stabilityRatio = Math.min(2.8, footprint / spanY);
-
-    // Weighted objective: maximize bed contact & low broad strength, minimize overhangs & tall slender wobble
-    const score =
-      bedContactArea * 3.8 -
-      overhangArea * 1.45 +
-      totalArea * 0.3 * stabilityRatio -
-      totalArea * 0.45 * normalizedComHeight;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestMat = mat;
+  for (const rt of rotatedTris) {
+    comHeightWeighted += (rt.avgY - minY) * rt.area;
+    if (rt.ny < -0.94 && rt.maxTriY <= minY + bedTol) {
+      bedContactArea += rt.area;
+    } else if (rt.ny < -0.71 && rt.avgY > minY + bedTol) {
+      overhangArea += rt.area;
     }
   }
 
-  // Transform ALL vertices by bestMat, center X/Z at 0, and seat bottom flush at Y = 0
+  const normalizedComHeight =
+    totalArea > 0 ? comHeightWeighted / (totalArea * spanY) : 0.5;
+  const footprint = Math.sqrt(spanX * spanZ);
+  const stabilityRatio = Math.min(2.8, footprint / spanY);
+
+  return (
+    bedContactArea * 3.8 -
+    overhangArea * 1.45 +
+    totalArea * 0.3 * stabilityRatio -
+    totalArea * 0.45 * normalizedComHeight
+  );
+}
+
+function transformAndCenterPositions(rawPositions, bestMat) {
   const rotatedPositions = new Float32Array(rawPositions.length);
   let fMinX = Infinity;
   let fMinY = Infinity;
@@ -366,12 +363,12 @@ export function autoOrientMeshForPrint(rawPositions) {
     rotatedPositions[i] = rx;
     rotatedPositions[i + 1] = ry;
     rotatedPositions[i + 2] = rz;
-    if (rx < fMinX) fMinX = rx;
-    if (ry < fMinY) fMinY = ry;
-    if (rz < fMinZ) fMinZ = rz;
-    if (rx > fMaxX) fMaxX = rx;
-    if (ry > fMaxY) fMaxY = ry;
-    if (rz > fMaxZ) fMaxZ = rz;
+    fMinX = Math.min(fMinX, rx);
+    fMinY = Math.min(fMinY, ry);
+    fMinZ = Math.min(fMinZ, rz);
+    fMaxX = Math.max(fMaxX, rx);
+    fMaxY = Math.max(fMaxY, ry);
+    fMaxZ = Math.max(fMaxZ, rz);
   }
 
   const cx = (fMinX + fMaxX) / 2;
@@ -382,16 +379,63 @@ export function autoOrientMeshForPrint(rawPositions) {
     rotatedPositions[i + 2] -= cz;
   }
 
-  const lengthMm = Math.max(1, Math.round(fMaxX - fMinX));
-  const widthMm = Math.max(1, Math.round(fMaxZ - fMinZ));
-  const heightMm = Math.max(1, Math.round(fMaxY - fMinY));
-
   return {
     positions: rotatedPositions,
-    dimensions: { lengthMm, widthMm, heightMm },
+    dimensions: {
+      lengthMm: Math.max(1, Math.round(fMaxX - fMinX)),
+      widthMm: Math.max(1, Math.round(fMaxZ - fMinZ)),
+      heightMm: Math.max(1, Math.round(fMaxY - fMinY)),
+    },
+  };
+}
+
+/**
+ * Auto-orients raw CAD mesh positions onto the horizontal print bed (Y-up, seated at Y = 0)
+ * by maximizing flat bed contact area, minimizing unsupported overhangs, and favoring low, broad layer strength.
+ */
+export function autoOrientMeshForPrint(rawPositions) {
+  const triCount = Math.floor((rawPositions?.length || 0) / 9);
+  if (triCount === 0) {
+    return {
+      positions: buildBoxMeshPositions(40, 30, 25),
+      dimensions: { lengthMm: 40, widthMm: 30, heightMm: 25 },
+      orientationSummary: 'Seated flat on build plate',
+    };
+  }
+
+  const { sampleTris, normalClusters } = sampleTriangleNormals(rawPositions, triCount);
+  const candidates = buildOrientationCandidates(normalClusters);
+
+  let bestMat = rotationMatrixToDown(candidates[0]);
+  let bestScore = -Infinity;
+
+  for (const dir of candidates) {
+    const mat = rotationMatrixToDown(dir);
+    const score = scoreOrientationCandidate(sampleTris, mat);
+    if (score > bestScore) {
+      bestScore = score;
+      bestMat = mat;
+    }
+  }
+
+  const { positions, dimensions } = transformAndCenterPositions(rawPositions, bestMat);
+
+  return {
+    positions,
+    dimensions,
     orientationSummary:
       'Auto-oriented flat on print bed for bed adhesion, minimal overhangs, and layer strength',
   };
+}
+
+function computeMeshVolumeCm3(signedVolumeMm3, dimensions) {
+  const absVolumeCm3 = Math.abs(signedVolumeMm3) / 1000;
+  if (absVolumeCm3 > 0.5 && absVolumeCm3 < 25000) {
+    return Math.round(absVolumeCm3 * 10) / 10;
+  }
+  const fallbackBoxCm3 =
+    (dimensions.lengthMm * dimensions.widthMm * dimensions.heightMm * 0.42) / 1000;
+  return Math.max(2, Math.round(fallbackBoxCm3 * 10) / 10);
 }
 
 function parseBinaryStl(buffer) {
@@ -455,17 +499,7 @@ function parseBinaryStl(buffer) {
   if (trimmed.length < 9) return null;
 
   const oriented = autoOrientMeshForPrint(trimmed);
-  const absVolumeCm3 = Math.abs(signedVolumeMm3) / 1000;
-  const fallbackBoxCm3 =
-    (oriented.dimensions.lengthMm *
-      oriented.dimensions.widthMm *
-      oriented.dimensions.heightMm *
-      0.42) /
-    1000;
-  const volumeCm3 =
-    absVolumeCm3 > 0.5 && absVolumeCm3 < 25000
-      ? Math.round(absVolumeCm3 * 10) / 10
-      : Math.max(2, Math.round(fallbackBoxCm3 * 10) / 10);
+  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
 
   return {
     parseMethod: `Binary STL`,
@@ -478,15 +512,14 @@ function parseBinaryStl(buffer) {
 }
 
 function parseAsciiStl(text) {
-  const vertexRegex =
-    /vertex\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/g;
-
   const coords = [];
-  let match;
-  while ((match = vertexRegex.exec(text)) !== null) {
-    const x = parseFloat(match[1]);
-    const y = parseFloat(match[2]);
-    const z = parseFloat(match[3]);
+  const chunks = text.split(/\bvertex\s+/i);
+  for (let i = 1; i < chunks.length; i += 1) {
+    const tokens = chunks[i].trim().split(/\s+/);
+    if (tokens.length < 3) continue;
+    const x = Number.parseFloat(tokens[0]);
+    const y = Number.parseFloat(tokens[1]);
+    const z = Number.parseFloat(tokens[2]);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
     coords.push(x, y, z);
   }
@@ -520,17 +553,7 @@ function parseAsciiStl(text) {
   }
 
   const oriented = autoOrientMeshForPrint(rawPositions);
-  const absVol = Math.abs(signedVolumeMm3) / 1000;
-  const fallbackVol =
-    (oriented.dimensions.lengthMm *
-      oriented.dimensions.widthMm *
-      oriented.dimensions.heightMm *
-      0.42) /
-    1000;
-  const volumeCm3 =
-    absVol > 0.5 && absVol < 25000
-      ? Math.round(absVol * 10) / 10
-      : Math.max(2, Math.round(fallbackVol * 10) / 10);
+  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
 
   return {
     parseMethod: `ASCII STL`,
@@ -542,38 +565,42 @@ function parseAsciiStl(text) {
   };
 }
 
+function parseObjFace(line, vertices, triVerts) {
+  const tokens = line.slice(2).trim().split(/\s+/);
+  const faceIndices = tokens
+    .map((t) => {
+      const idx = Number.parseInt(t.split('/')[0], 10);
+      return idx < 0 ? vertices.length + idx : idx - 1;
+    })
+    .filter((idx) => idx >= 0 && idx < vertices.length);
+
+  for (let k = 1; k + 1 < faceIndices.length; k += 1) {
+    const a = vertices[faceIndices[0]];
+    const b = vertices[faceIndices[k]];
+    const c = vertices[faceIndices[k + 1]];
+    triVerts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  }
+}
+
 function parseAsciiObj(text) {
   const vertices = [];
   const triVerts = [];
   const lines = text.split(/\r?\n/);
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i].trim();
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
     if (line.startsWith('v ')) {
       const parts = line.split(/\s+/);
       if (parts.length >= 4) {
-        const x = parseFloat(parts[1]);
-        const y = parseFloat(parts[2]);
-        const z = parseFloat(parts[3]);
+        const x = Number.parseFloat(parts[1]);
+        const y = Number.parseFloat(parts[2]);
+        const z = Number.parseFloat(parts[3]);
         if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
           vertices.push([x, y, z]);
         }
       }
     } else if (line.startsWith('f ') && vertices.length >= 3) {
-      const tokens = line.slice(2).trim().split(/\s+/);
-      const faceIndices = tokens
-        .map((t) => {
-          const idx = parseInt(t.split('/')[0], 10);
-          return idx < 0 ? vertices.length + idx : idx - 1;
-        })
-        .filter((idx) => idx >= 0 && idx < vertices.length);
-
-      for (let k = 1; k + 1 < faceIndices.length; k += 1) {
-        const a = vertices[faceIndices[0]];
-        const b = vertices[faceIndices[k]];
-        const c = vertices[faceIndices[k + 1]];
-        triVerts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-      }
+      parseObjFace(line, vertices, triVerts);
     }
   }
 
@@ -611,7 +638,12 @@ export function estimateModelFromFile(file) {
   const sizeKb = Math.max(8, sizeBytes / 1024);
   const ext = (file?.name?.split('.').pop() || 'stl').toLowerCase();
 
-  const formatFactor = ext === '3mf' ? 2.4 : ext === 'obj' ? 0.85 : 1.0;
+  let formatFactor = 1.0;
+  if (ext === '3mf') {
+    formatFactor = 2.4;
+  } else if (ext === 'obj') {
+    formatFactor = 0.85;
+  }
   const rawVolume = Math.pow(sizeKb * formatFactor, 0.56) * 1.85;
   const volumeCm3 = Math.min(420, Math.max(8, Math.round(rawVolume * 10) / 10));
 
@@ -633,16 +665,8 @@ export function estimateModelFromFile(file) {
   };
 }
 
-function readFileAsArrayBuffer(file) {
-  if (typeof file.arrayBuffer === 'function') {
-    return file.arrayBuffer();
-  }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
-    reader.readAsArrayBuffer(file);
-  });
+async function readFileAsArrayBuffer(file) {
+  return file.arrayBuffer();
 }
 
 function decodeUtf8(buffer) {
@@ -653,9 +677,22 @@ function decodeUtf8(buffer) {
   let out = '';
   const chunkSize = 8192;
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    out += String.fromCodePoint(...bytes.subarray(i, i + chunkSize));
   }
   return out;
+}
+
+async function tryParseMeshFromFile(file, ext) {
+  const buffer = await readFileAsArrayBuffer(file);
+  if (ext === 'stl') {
+    const binaryResult = parseBinaryStl(buffer);
+    if (binaryResult) return binaryResult;
+  }
+  if (buffer.byteLength > 12 * 1024 * 1024) {
+    return null;
+  }
+  const text = decodeUtf8(buffer);
+  return ext === 'stl' ? parseAsciiStl(text) : parseAsciiObj(text);
 }
 
 /**
@@ -666,31 +703,14 @@ export async function parse3DModelFile(file) {
 
   try {
     if (file && (ext === 'stl' || ext === 'obj')) {
-      const buffer = await readFileAsArrayBuffer(file);
-
-      if (ext === 'stl') {
-        const binaryResult = parseBinaryStl(buffer);
-        if (binaryResult) {
-          return {
-            fileName: file.name,
-            fileSizeBytes: file.size,
-            fileExtension: ext,
-            ...binaryResult,
-          };
-        }
-      }
-
-      if (buffer.byteLength <= 12 * 1024 * 1024) {
-        const text = decodeUtf8(buffer);
-        const asciiResult = ext === 'stl' ? parseAsciiStl(text) : parseAsciiObj(text);
-        if (asciiResult) {
-          return {
-            fileName: file.name,
-            fileSizeBytes: file.size,
-            fileExtension: ext,
-            ...asciiResult,
-          };
-        }
+      const parsed = await tryParseMeshFromFile(file, ext);
+      if (parsed) {
+        return {
+          fileName: file.name,
+          fileSizeBytes: file.size,
+          fileExtension: ext,
+          ...parsed,
+        };
       }
     }
   } catch {

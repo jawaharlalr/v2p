@@ -69,10 +69,16 @@ function getSolidMaterialOptions(colorHex, wireframe) {
   const hex = (colorHex || '#18181B').toLowerCase();
   const isVeryDark = hex === '#18181b' || hex === '#1e293b';
   const isVeryLight = hex === '#fafafa' || hex === '#f8fafc';
+  let roughness = 0.4;
+  if (isVeryDark) {
+    roughness = 0.36;
+  } else if (isVeryLight) {
+    roughness = 0.48;
+  }
 
   return {
     color: new THREE.Color(hex),
-    roughness: isVeryDark ? 0.36 : isVeryLight ? 0.48 : 0.4,
+    roughness,
     metalness: isVeryDark ? 0.14 : 0.06,
     wireframe: Boolean(wireframe),
     side: THREE.DoubleSide,
@@ -267,7 +273,7 @@ export function MeshPreviewCanvas({
       solidMat.dispose();
       renderer.dispose();
       if (renderer.domElement && renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
+        renderer.domElement.remove();
       }
       sceneRefs.current = null;
     };
@@ -428,11 +434,11 @@ export function MeshInspectorModal({
   };
 
   return (
-    <div
-      role="dialog"
+    <dialog
+      open
       aria-modal="true"
       aria-label={`3D Model Inspector for ${fileName}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-sm p-3 sm:p-6"
+      className="fixed inset-0 z-50 m-0 flex h-full w-full max-w-none max-h-none items-center justify-center border-0 bg-slate-900/55 backdrop-blur-sm p-3 sm:p-6"
     >
       <div className="w-full max-w-4xl overflow-hidden rounded-xl bg-white border border-slate-200 shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-6">
@@ -572,6 +578,6 @@ export function MeshInspectorModal({
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

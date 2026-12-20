@@ -40,7 +40,7 @@ export default function SocialContactLinks({ variant = 'dark' }) {
   const phoneUrl = storefront?.telUrl || PHONE_URL;
 
   const dividerClass = variant === 'dark' ? 'text-slate-500 select-none' : 'text-slate-300 select-none';
-  const igHover = variant === 'dark' ? 'text-[#E4405F] hover:opacity-80' : 'text-[#E4405F] hover:opacity-80';
+  const igHover = 'text-[#E4405F] hover:opacity-80';
   const waHover = variant === 'dark' ? 'text-[#25D366] hover:opacity-80' : 'text-[#16A34A] hover:opacity-80';
   const phHover = variant === 'dark' ? 'text-[#FC5E00] hover:text-[#FD8300]' : 'text-[#FC5E00] hover:text-[#E04D00]';
 

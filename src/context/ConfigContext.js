@@ -75,7 +75,7 @@ export function extractInstagramHandle(instagramUrl) {
   }
   try {
     const parsed = new URL(raw);
-    const segment = parsed.pathname.split('/').filter(Boolean)[0];
+    const segment = parsed.pathname.split('/').find(Boolean);
     if (segment && !['p', 'reel', 'reels', 'stories', 'explore'].includes(segment.toLowerCase())) {
       return `@${segment.replace(/^@+/, '')}`;
     }
@@ -85,9 +85,27 @@ export function extractInstagramHandle(instagramUrl) {
   return 'Instagram';
 }
 
-export function normalizeStorefront(raw) {
-  if (!raw || typeof raw !== 'object') return DEFAULT_STOREFRONT;
+function trimHandleAndSlashes(value) {
+  let clean = String(value || '').trim();
+  while (clean.startsWith('@') || clean.startsWith('/')) {
+    clean = clean.slice(1);
+  }
+  while (clean.endsWith('/')) {
+    clean = clean.slice(0, -1);
+  }
+  return clean;
+}
 
+function resolvePhoneE164(rawPhoneE164, digitsFromPhone) {
+  if (rawPhoneE164) {
+    return rawPhoneE164.startsWith('+')
+      ? rawPhoneE164
+      : `+${normalizePhoneDigits(rawPhoneE164)}`;
+  }
+  return digitsFromPhone ? `+${digitsFromPhone}` : '';
+}
+
+function normalizePhoneFields(raw) {
   const rawPhone = firstNonEmpty(
     raw.phoneDisplay,
     raw.phoneNumber,
@@ -107,16 +125,23 @@ export function normalizeStorefront(raw) {
   );
   const phoneDisplay = rawPhone || rawPhoneE164;
   const digitsFromPhone = normalizePhoneDigits(rawPhoneE164 || phoneDisplay);
-  const phoneE164 = rawPhoneE164
-    ? rawPhoneE164.startsWith('+')
-      ? rawPhoneE164
-      : `+${normalizePhoneDigits(rawPhoneE164)}`
-    : digitsFromPhone
-    ? `+${digitsFromPhone}`
-    : '';
-  const telUrl = rawTelUrl || (phoneE164 ? `tel:${phoneE164}` : '');
+  const phoneE164 = resolvePhoneE164(rawPhoneE164, digitsFromPhone);
+  const fallbackTelUrl = phoneE164 ? `tel:${phoneE164}` : '';
+  const telUrl = rawTelUrl || fallbackTelUrl;
   const phoneFormatted = formatPhoneDisplay(phoneDisplay, phoneE164);
 
+  return { phoneDisplay, phoneFormatted, phoneE164, telUrl };
+}
+
+function buildWhatsappUrl(waDigitsFromNum, waMsg, rawWaUrlInput) {
+  if (!waDigitsFromNum) return rawWaUrlInput;
+  if (waMsg) {
+    return `https://wa.me/${waDigitsFromNum}?text=${encodeURIComponent(waMsg)}`;
+  }
+  return `https://wa.me/${waDigitsFromNum}`;
+}
+
+function normalizeWhatsappFields(raw) {
   const rawWaValue = firstNonEmpty(
     raw.whatsappNumber,
     raw.whatsapp,
@@ -127,35 +152,37 @@ export function normalizeStorefront(raw) {
     raw.socialMedia?.whatsappNumber,
     raw.socialMedia?.whatsapp
   );
+  const isRawValueUrl = /^https?:\/\//i.test(rawWaValue);
   const rawWaUrlInput = firstNonEmpty(
     raw.whatsappUrl,
     raw.social?.whatsappUrl,
     raw.socialMedia?.whatsappUrl,
-    /^https?:\/\//i.test(rawWaValue) ? rawWaValue : ''
+    isRawValueUrl ? rawWaValue : ''
   );
-  const waDigitsFromNum = /^https?:\/\//i.test(rawWaValue)
-    ? ''
-    : normalizePhoneDigits(rawWaValue);
+  const waDigitsFromNum = isRawValueUrl ? '' : normalizePhoneDigits(rawWaValue);
   let waDigitsFromUrl = '';
   if (!waDigitsFromNum && rawWaUrlInput) {
-    const waMatch = rawWaUrlInput.match(/(?:wa\.me\/|phone=)(\d+)/i);
+    const waMatch = /(?:wa\.me\/|phone=)(\d+)/i.exec(rawWaUrlInput);
     if (waMatch) {
       waDigitsFromUrl = normalizePhoneDigits(waMatch[1]);
     }
   }
-  const waDigits = waDigitsFromNum || waDigitsFromUrl;
-  const waMsg = String(raw.whatsappMessage ?? DEFAULT_STOREFRONT.whatsappMessage).trim();
-  const whatsappUrl = waDigitsFromNum
-    ? waMsg
-      ? `https://wa.me/${waDigitsFromNum}?text=${encodeURIComponent(waMsg)}`
-      : `https://wa.me/${waDigitsFromNum}`
-    : rawWaUrlInput;
-  const whatsappDisplay = waDigits
-    ? formatPhoneDisplay(waDigits)
-    : whatsappUrl
-    ? 'Chat on WhatsApp'
-    : '';
+  const whatsappNumber = waDigitsFromNum || waDigitsFromUrl;
+  const whatsappMessage = String(
+    raw.whatsappMessage ?? DEFAULT_STOREFRONT.whatsappMessage
+  ).trim();
+  const whatsappUrl = buildWhatsappUrl(waDigitsFromNum, whatsappMessage, rawWaUrlInput);
+  let whatsappDisplay = '';
+  if (whatsappNumber) {
+    whatsappDisplay = formatPhoneDisplay(whatsappNumber);
+  } else if (whatsappUrl) {
+    whatsappDisplay = 'Chat on WhatsApp';
+  }
 
+  return { whatsappNumber, whatsappDisplay, whatsappMessage, whatsappUrl };
+}
+
+function normalizeInstagramFields(raw) {
   const rawInstagram = firstNonEmpty(
     raw.instagramUrl,
     raw.instagram,
@@ -170,12 +197,15 @@ export function normalizeStorefront(raw) {
     if (/^https?:\/\//i.test(rawInstagram)) {
       instagramUrl = rawInstagram;
     } else {
-      const cleanHandle = rawInstagram.replace(/^@+/, '').replace(/^\/+|\/+$/g, '');
+      const cleanHandle = trimHandleAndSlashes(rawInstagram);
       instagramUrl = cleanHandle ? `https://www.instagram.com/${cleanHandle}/` : '';
     }
   }
   const instagramHandle = instagramUrl ? extractInstagramHandle(instagramUrl) : '';
+  return { instagramUrl, instagramHandle };
+}
 
+function normalizeEmailFields(raw) {
   const rawEmail = firstNonEmpty(
     raw.email,
     raw.contactEmail,
@@ -184,8 +214,18 @@ export function normalizeStorefront(raw) {
   );
   const rawMailto = firstNonEmpty(raw.mailtoUrl, raw.contacts?.mailtoUrl);
   const email = rawEmail || (rawMailto ? rawMailto.replace(/^mailto:/i, '').trim() : '');
-  const mailtoUrl = rawMailto || (email ? `mailto:${email}` : '');
+  const fallbackMailto = email ? `mailto:${email}` : '';
+  const mailtoUrl = rawMailto || fallbackMailto;
+  return { email, mailtoUrl };
+}
 
+export function normalizeStorefront(raw) {
+  if (!raw || typeof raw !== 'object') return DEFAULT_STOREFRONT;
+
+  const phoneFields = normalizePhoneFields(raw);
+  const whatsappFields = normalizeWhatsappFields(raw);
+  const instagramFields = normalizeInstagramFields(raw);
+  const emailFields = normalizeEmailFields(raw);
   const address = firstNonEmpty(
     raw.address,
     raw.workshopAddress,
@@ -195,21 +235,19 @@ export function normalizeStorefront(raw) {
   const deliveryEnabled = raw.deliveryEnabled === true;
 
   return {
-    phoneDisplay,
-    phoneFormatted,
-    phoneE164,
-    telUrl,
-    whatsappNumber: waDigits,
-    whatsappDisplay,
-    whatsappMessage: waMsg,
-    whatsappUrl,
-    instagramUrl,
-    instagramHandle,
-    email,
-    mailtoUrl,
+    ...phoneFields,
+    ...whatsappFields,
+    ...instagramFields,
+    ...emailFields,
     address,
     deliveryEnabled,
   };
+}
+
+function resolveArrayField(primary, fallback) {
+  if (Array.isArray(primary)) return primary;
+  if (Array.isArray(fallback)) return fallback;
+  return [];
 }
 
 export function normalizeTechnologies(rawTechs) {
@@ -228,16 +266,8 @@ export function normalizeTechnologies(rawTechs) {
         fullName: t.fullName || base.fullName || t.name || id,
         summary: desc,
         description: desc,
-        highlights: Array.isArray(t.highlights)
-          ? t.highlights
-          : Array.isArray(base.highlights)
-          ? base.highlights
-          : [],
-        supportedMaterials: Array.isArray(t.supportedMaterials)
-          ? t.supportedMaterials
-          : Array.isArray(base.supportedMaterials)
-          ? base.supportedMaterials
-          : [],
+        highlights: resolveArrayField(t.highlights, base.highlights),
+        supportedMaterials: resolveArrayField(t.supportedMaterials, base.supportedMaterials),
         minLayerHeight: t.minLayerHeight || base.minLayerHeight || '0.12 mm',
       };
     });

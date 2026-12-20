@@ -12,15 +12,14 @@ export default function Layout() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
       <div className="sticky top-0 z-40 w-full">
-        <div
-          role="region"
+        <section
           aria-label="Contact Bar"
           className="w-full bg-slate-900 text-slate-100 border-b border-slate-800"
         >
           <div className="mx-auto flex max-w-7xl items-center justify-end px-4 py-1.5 sm:px-6 lg:px-8">
             <SocialContactLinks variant="dark" />
           </div>
-        </div>
+        </section>
 
         <Navbar />
       </div>

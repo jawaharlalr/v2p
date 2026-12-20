@@ -30,6 +30,14 @@ __pycache__/
 firestore.rules
 storage.rules
 
+# Ignored folders and files
+/scripts/
+/server/
+/src/context/
+/src/data/
+/src/utils/
+/src/firebase.js
+
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

@@ -13,6 +13,53 @@ import {
 import { useAuth, formatAuthError } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
 
+function SignedInAccountCard({ user, onNavigate, onLogout }) {
+  const emailFallback = user.email ? user.email.split('@')[0] : 'Vision2Print User';
+  const displayName = user.displayName || emailFallback;
+
+  return (
+    <div className="mx-auto flex min-h-[70vh] max-w-md flex-col justify-center px-4 py-8 sm:px-6">
+      <div className="workshop-card rounded-xl p-6 sm:p-8">
+        <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
+          <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-orange-100 text-orange-700 font-bold uppercase">
+            {displayName.charAt(0)}
+          </span>
+          <div className="min-w-0">
+            <h1 className="truncate text-lg font-extrabold text-slate-900">{displayName}</h1>
+            <p className="truncate text-xs text-slate-500">{user.email}</p>
+          </div>
+        </div>
+
+        <div className="mt-5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => onNavigate('/orders')}
+            className="btn-secondary w-full justify-between"
+          >
+            <span>View Production Status &amp; Orders</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/cart')}
+            className="btn-secondary w-full justify-between"
+          >
+            <span>Open Print Cart</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="btn-primary w-full justify-center mt-2"
+          >
+            <span>Log out</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Login() {
   const {
     user,
@@ -46,51 +93,14 @@ export default function Login() {
   }, [user, fromPath, navigate]);
 
   if (user && !fromPath) {
-    const displayName =
-      user.displayName || (user.email ? user.email.split('@')[0] : 'Vision2Print User');
-
     return (
-      <div className="mx-auto flex min-h-[70vh] max-w-md flex-col justify-center px-4 py-8 sm:px-6">
-        <div className="workshop-card rounded-xl p-6 sm:p-8">
-          <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
-            <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-orange-100 text-orange-700 font-bold uppercase">
-              {displayName.charAt(0)}
-            </span>
-            <div className="min-w-0">
-              <h1 className="truncate text-lg font-extrabold text-slate-900">{displayName}</h1>
-              <p className="truncate text-xs text-slate-500">{user.email}</p>
-            </div>
-          </div>
-
-          <div className="mt-5 space-y-2.5">
-            <button
-              type="button"
-              onClick={() => navigate('/orders')}
-              className="btn-secondary w-full justify-between"
-            >
-              <span>View Production Status &amp; Orders</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/cart')}
-              className="btn-secondary w-full justify-between"
-            >
-              <span>Open Print Cart</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await logout();
-              }}
-              className="btn-primary w-full justify-center mt-2"
-            >
-              <span>Log out</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      <SignedInAccountCard
+        user={user}
+        onNavigate={navigate}
+        onLogout={async () => {
+          await logout();
+        }}
+      />
     );
   }
 

@@ -3,7 +3,11 @@
 const DEFAULT_API_BASE = 'http://localhost:5001';
 
 export function getSlicerApiBase() {
-  return (process.env.REACT_APP_SLICER_API_URL || DEFAULT_API_BASE).replace(/\/+$/, '');
+  let base = process.env.REACT_APP_SLICER_API_URL || DEFAULT_API_BASE;
+  while (base.endsWith('/')) {
+    base = base.slice(0, -1);
+  }
+  return base;
 }
 
 async function parseErrorResponse(resp) {
@@ -57,9 +61,15 @@ export async function uploadAndAnalyzeModel({ file, unitMultiplier = 1.0, unitCo
 
 export async function fetchPreviewMeshPositions(previewMeshUrl) {
   if (!previewMeshUrl) return null;
-  const fullUrl = /^https?:\/\//i.test(previewMeshUrl)
-    ? previewMeshUrl
-    : `${getSlicerApiBase()}${previewMeshUrl.startsWith('/') ? '' : '/'}${previewMeshUrl}`;
+  let fullUrl;
+  if (/^https?:\/\//i.test(previewMeshUrl)) {
+    fullUrl = previewMeshUrl;
+  } else {
+    const normalizedPath = previewMeshUrl.startsWith('/')
+      ? previewMeshUrl
+      : `/${previewMeshUrl}`;
+    fullUrl = `${getSlicerApiBase()}${normalizedPath}`;
+  }
   const resp = await apiFetch(fullUrl);
   if (!resp.ok) throw await parseErrorResponse(resp);
   const buf = await resp.arrayBuffer();
@@ -145,7 +155,9 @@ export function subscribeToSliceJob(jobId, { onStage, onCompleted, onError }) {
         onError?.(new Error(data.error || 'Slicing failed.'));
         return;
       }
-      pollTimer = setTimeout(startPolling, 450);
+      pollTimer = setTimeout(() => {
+        void startPolling();
+      }, 450);
     } catch (err) {
       if (!closed) {
         stop();
@@ -182,13 +194,13 @@ export function subscribeToSliceJob(jobId, { onStage, onCompleted, onError }) {
           es.close();
           es = null;
         }
-        startPolling();
+        void startPolling();
       };
     } catch {
-      startPolling();
+      void startPolling();
     }
   } else {
-    startPolling();
+    void startPolling();
   }
 
   return stop;

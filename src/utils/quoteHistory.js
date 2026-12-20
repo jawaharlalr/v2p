@@ -1,3 +1,5 @@
+import { generateUniqueId } from './quotePricing';
+
 const QUOTE_HISTORY_STORAGE_KEY = 'vision2print_quote_history';
 const MAX_LOCAL_QUOTES = 50;
 let memoryQuoteHistory = [];
@@ -31,7 +33,7 @@ function writeRawHistory(entries) {
 export function saveQuoteHistoryLocally(userId, itemData) {
   if (!itemData) return null;
   const entry = {
-    id: itemData.jobId || `quote-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: itemData.jobId || generateUniqueId('quote'),
     userId: userId || 'local',
     uploadId: itemData.uploadId || '',
     jobId: itemData.jobId || '',

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -10,6 +10,16 @@ import {
 import { auth, googleProvider, isFirebaseConfigured } from '../firebase';
 
 const AuthContext = createContext(null);
+
+function ensureAuthConfigured() {
+  if (!auth || !isFirebaseConfigured) {
+    const err = new Error(
+      'Firebase credentials are not configured yet. Add your REACT_APP_FIREBASE_* values in .env and restart the dev server.'
+    );
+    err.code = 'vision2print/firebase-not-configured';
+    throw err;
+  }
+}
 
 export function formatAuthError(error) {
   const code = error?.code || '';
@@ -73,55 +83,49 @@ export function AuthProvider({ children }) {
     return unsubscribe;
   }, []);
 
-  const ensureConfigured = () => {
-    if (!auth || !isFirebaseConfigured) {
-      const err = new Error(
-        'Firebase credentials are not configured yet. Add your REACT_APP_FIREBASE_* values in .env and restart the dev server.'
-      );
-      err.code = 'vision2print/firebase-not-configured';
-      throw err;
-    }
-  };
-
-  const loginWithEmail = async (email, password) => {
-    ensureConfigured();
+  const loginWithEmail = useCallback(async (email, password) => {
+    ensureAuthConfigured();
     const credential = await signInWithEmailAndPassword(auth, email, password);
     return credential.user;
-  };
+  }, []);
 
-  const registerWithEmail = async (email, password, fullName) => {
-    ensureConfigured();
+  const registerWithEmail = useCallback(async (email, password, fullName) => {
+    ensureAuthConfigured();
     const credential = await createUserWithEmailAndPassword(auth, email, password);
-    if (fullName && fullName.trim()) {
-      await updateProfile(credential.user, { displayName: fullName.trim() });
+    const trimmedName = fullName?.trim();
+    if (trimmedName) {
+      await updateProfile(credential.user, { displayName: trimmedName });
       setUser({
         ...mapFirebaseUser(credential.user),
-        displayName: fullName.trim(),
+        displayName: trimmedName,
       });
     }
     return credential.user;
-  };
+  }, []);
 
-  const loginWithGoogle = async () => {
-    ensureConfigured();
+  const loginWithGoogle = useCallback(async () => {
+    ensureAuthConfigured();
     const credential = await signInWithPopup(auth, googleProvider);
     return credential.user;
-  };
+  }, []);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     if (!auth) return;
     await signOut(auth);
-  };
+  }, []);
 
-  const value = {
-    user,
-    loading,
-    isFirebaseConfigured,
-    loginWithEmail,
-    registerWithEmail,
-    loginWithGoogle,
-    logout,
-  };
+  const value = useMemo(
+    () => ({
+      user,
+      loading,
+      isFirebaseConfigured,
+      loginWithEmail,
+      registerWithEmail,
+      loginWithGoogle,
+      logout,
+    }),
+    [user, loading, loginWithEmail, registerWithEmail, loginWithGoogle, logout]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

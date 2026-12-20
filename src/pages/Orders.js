@@ -54,6 +54,12 @@ function formatOrderDate(timestamp) {
   });
 }
 
+function getStepperCircleStyle(isCompleted, isCurrent) {
+  if (isCompleted) return 'border-orange-600 bg-orange-600 text-white';
+  if (isCurrent) return 'border-orange-600 bg-white text-orange-600 ring-4 ring-orange-500/15';
+  return 'border-slate-300 bg-white text-slate-400';
+}
+
 function OrderTrackingStepper({ currentStatus }) {
   const normalizedKey = normalizeStageKey(currentStatus);
   const currentIndex = Math.max(
@@ -91,13 +97,10 @@ function OrderTrackingStepper({ currentStatus }) {
                 className="relative z-10 flex w-1/4 flex-col items-center px-1 text-center"
               >
                 <div
-                  className={`flex h-10 w-10 items-center justify-center rounded-full border-2 transition-colors ${
-                    isCompleted
-                      ? 'border-orange-600 bg-orange-600 text-white'
-                      : isCurrent
-                      ? 'border-orange-600 bg-white text-orange-600 ring-4 ring-orange-500/15'
-                      : 'border-slate-300 bg-white text-slate-400'
-                  }`}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full border-2 transition-colors ${getStepperCircleStyle(
+                    isCompleted,
+                    isCurrent
+                  )}`}
                 >
                   {isCompleted ? (
                     <CheckCircle2 className="h-5 w-5" />
@@ -137,13 +140,10 @@ function OrderTrackingStepper({ currentStatus }) {
                 />
               )}
               <div
-                className={`relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 ${
-                  isCompleted
-                    ? 'border-orange-600 bg-orange-600 text-white'
-                    : isCurrent
-                    ? 'border-orange-600 bg-white text-orange-600 ring-4 ring-orange-500/15'
-                    : 'border-slate-300 bg-white text-slate-400'
-                }`}
+                className={`relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 ${getStepperCircleStyle(
+                  isCompleted,
+                  isCurrent
+                )}`}
               >
                 {isCompleted ? (
                   <CheckCircle2 className="h-4 w-4" />
@@ -453,7 +453,7 @@ export default function Orders() {
                           {order.shippingAddress?.street && (
                             <p className="pl-5">{order.shippingAddress.street}</p>
                           )}
-                          {[order.shippingAddress?.city, order.shippingAddress?.postalCode].filter(Boolean).length > 0 && (
+                          {[order.shippingAddress?.city, order.shippingAddress?.postalCode].some(Boolean) && (
                             <p className="pl-5">
                               {[order.shippingAddress?.city, order.shippingAddress?.postalCode]
                                 .filter(Boolean)

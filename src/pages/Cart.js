@@ -20,6 +20,174 @@ import { useConfig } from '../context/ConfigContext';
 import { formatRoundedCurrency } from '../utils/quotePricing';
 import { CartPageSkeleton } from '../components/SkeletonLoader';
 
+function normalizeLocalIndianPhone(phoneInput) {
+  const digits = String(phoneInput || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits.slice(0, 10);
+}
+
+function getDeliveryButtonStyle(deliveryEnabled, fulfillmentMethod) {
+  if (!deliveryEnabled) {
+    return 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-80';
+  }
+  if (fulfillmentMethod === 'delivery') {
+    return 'border-orange-600 bg-orange-50/70 text-slate-900 ring-1 ring-orange-600';
+  }
+  return 'border-slate-200 bg-white text-slate-700 hover:border-slate-300';
+}
+
+function getCartItemDisplayTotal(item) {
+  const hasBreakdown =
+    item.materialCost !== undefined &&
+    item.materialCost !== null &&
+    item.machineCost !== undefined &&
+    item.machineCost !== null;
+  if (!hasBreakdown) return item.totalPrice;
+  return (
+    Math.round(Number(item.materialCost || 0)) +
+    Math.round(Number(item.machineCost || 0)) +
+    Math.round(Number(item.otherChargesTotal || 0))
+  );
+}
+
+function buildOrderShippingAddress({
+  effectiveMethod,
+  fullName,
+  street,
+  city,
+  postalCode,
+  country,
+  formattedPhone,
+  storefrontAddress,
+}) {
+  if (effectiveMethod === 'delivery') {
+    return {
+      fulfillmentMethod: 'delivery',
+      fullName: fullName.trim(),
+      street: street.trim(),
+      city: city.trim(),
+      postalCode: postalCode.trim(),
+      country: country.trim() || 'India',
+      phone: formattedPhone,
+    };
+  }
+  return {
+    fulfillmentMethod: 'takeaway',
+    fullName: fullName.trim(),
+    street: storefrontAddress
+      ? `Take Away — ${storefrontAddress}`
+      : 'Take Away (Workshop Pickup)',
+    city: '',
+    postalCode: '',
+    country: '',
+    phone: formattedPhone,
+  };
+}
+
+function CartItemCard({ item, index, busy, onQtyChange, onRemove }) {
+  const weightLabel = item.totalFilamentGrams
+    ? `${item.totalFilamentGrams} g`
+    : `${item.unitWeightGrams} g/unit`;
+
+  return (
+    <div className="workshop-card rounded-xl p-5 transition-colors hover:border-slate-400">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-orange-600 border border-slate-200">
+            <FileBox className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-xs font-bold text-white tabular-nums">
+                S.No {index + 1}
+              </span>
+              <h3 className="truncate font-mono text-sm font-bold text-slate-900 sm:text-base">
+                {item.fileName}
+              </h3>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-700">
+              <span className="rounded bg-slate-900 px-2 py-0.5 font-mono font-bold text-white">
+                {item.technology || 'FDM'} · {item.material}
+              </span>
+              <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono font-semibold border border-slate-200">
+                {item.infill}% Infill
+              </span>
+              <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono font-semibold border border-slate-200">
+                {item.layerHeight}
+              </span>
+              <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono font-semibold border border-slate-200">
+                {item.wallLoops || 2} Walls
+              </span>
+              {item.scalePercent && item.scalePercent !== 100 && (
+                <span className="rounded bg-orange-50 px-2 py-0.5 font-mono font-semibold text-orange-700 border border-orange-200">
+                  {item.scalePercent}% Scale
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5 rounded bg-zinc-100 px-2 py-0.5 font-semibold border border-slate-200">
+                <span
+                  className="h-2.5 w-2.5 rounded-full border border-slate-300"
+                  style={{ backgroundColor: item.color?.hex || '#18181B' }}
+                />
+                <span>{item.color?.name || 'Pitch Black'}</span>
+              </span>
+            </div>
+            <p className="mt-2 font-mono text-xs text-slate-500 tabular-nums">
+              {weightLabel} · {item.estimatedPrintTimeLabel || '--'} ·{' '}
+              {item.requiredPlates ? `${item.requiredPlates} plate(s) · ` : ''}
+              <span className="font-semibold text-emerald-700">
+                {formatRoundedCurrency(item.unitPrice)} each
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-slate-200 pt-3 sm:flex-col sm:items-end sm:border-t-0 sm:pt-0">
+          <p className="font-display text-xl font-extrabold text-emerald-700 tabular-nums">
+            {formatRoundedCurrency(getCartItemDisplayTotal(item))}
+          </p>
+
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center rounded-lg bg-white border border-slate-300">
+              <button
+                type="button"
+                disabled={busy || item.quantity <= 1}
+                onClick={() => onQtyChange(item, item.quantity - 1)}
+                className="flex h-11 w-11 items-center justify-center text-slate-600 hover:text-slate-900 disabled:opacity-40"
+                aria-label={`Decrease quantity for ${item.fileName}`}
+              >
+                <Minus className="h-4 w-4" />
+              </button>
+              <span className="min-w-[28px] text-center font-mono text-sm font-bold text-slate-900 tabular-nums">
+                {item.quantity}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onQtyChange(item, item.quantity + 1)}
+                className="flex h-11 w-11 items-center justify-center text-slate-600 hover:text-slate-900 disabled:opacity-40"
+                aria-label={`Increase quantity for ${item.fileName}`}
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRemove(item.id)}
+              className="flex h-11 w-11 items-center justify-center rounded-lg bg-white border border-slate-300 text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-700 transition-colors"
+              aria-label={`Remove ${item.fileName}`}
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Cart() {
   const { user, isFirebaseConfigured } = useAuth();
   const { storefront } = useConfig();
@@ -81,13 +249,7 @@ export default function Cart() {
     const effectiveMethod =
       deliveryEnabled && fulfillmentMethod === 'delivery' ? 'delivery' : 'takeaway';
 
-    const phoneDigits = String(phone || '').replace(/\D/g, '');
-    const normalizedLocalPhone =
-      phoneDigits.length === 12 && phoneDigits.startsWith('91')
-        ? phoneDigits.slice(2)
-        : phoneDigits.length === 11 && phoneDigits.startsWith('0')
-        ? phoneDigits.slice(1)
-        : phoneDigits.slice(0, 10);
+    const normalizedLocalPhone = normalizeLocalIndianPhone(phone);
 
     if (!fullName.trim() || normalizedLocalPhone.length !== 10) {
       setCheckoutError('Please enter your name and valid 10-digit phone number.');
@@ -104,28 +266,16 @@ export default function Cart() {
       return;
     }
 
-    const shippingAddress =
-      effectiveMethod === 'delivery'
-        ? {
-            fulfillmentMethod: 'delivery',
-            fullName: fullName.trim(),
-            street: street.trim(),
-            city: city.trim(),
-            postalCode: postalCode.trim(),
-            country: country.trim() || 'India',
-            phone: formattedPhone,
-          }
-        : {
-            fulfillmentMethod: 'takeaway',
-            fullName: fullName.trim(),
-            street: storefront?.address
-              ? `Take Away — ${storefront.address}`
-              : 'Take Away (Workshop Pickup)',
-            city: '',
-            postalCode: '',
-            country: '',
-            phone: formattedPhone,
-          };
+    const shippingAddress = buildOrderShippingAddress({
+      effectiveMethod,
+      fullName,
+      street,
+      city,
+      postalCode,
+      country,
+      formattedPhone,
+      storefrontAddress: storefront?.address,
+    });
 
     setPlacingOrder(true);
     try {
@@ -205,118 +355,16 @@ export default function Cart() {
         <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
           {/* Cart Items List */}
           <div className="space-y-4 lg:col-span-7">
-            {cartItems.map((item, index) => {
-              const busy = updatingItemId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className="workshop-card rounded-xl p-5 transition-colors hover:border-slate-400"
-                >
-                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="flex items-start gap-3.5 min-w-0">
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-orange-600 border border-slate-200">
-                        <FileBox className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-xs font-bold text-white tabular-nums">
-                            S.No {index + 1}
-                          </span>
-                          <h3 className="truncate font-mono text-sm font-bold text-slate-900 sm:text-base">
-                            {item.fileName}
-                          </h3>
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-700">
-                          <span className="rounded bg-slate-900 px-2 py-0.5 font-mono font-bold text-white">
-                            {item.technology || 'FDM'} · {item.material}
-                          </span>
-                          <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono font-semibold border border-slate-200">
-                            {item.infill}% Infill
-                          </span>
-                          <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono font-semibold border border-slate-200">
-                            {item.layerHeight}
-                          </span>
-                          <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono font-semibold border border-slate-200">
-                            {item.wallLoops || 2} Walls
-                          </span>
-                          {item.scalePercent && item.scalePercent !== 100 && (
-                            <span className="rounded bg-orange-50 px-2 py-0.5 font-mono font-semibold text-orange-700 border border-orange-200">
-                              {item.scalePercent}% Scale
-                            </span>
-                          )}
-                          <span className="inline-flex items-center gap-1.5 rounded bg-zinc-100 px-2 py-0.5 font-semibold border border-slate-200">
-                            <span
-                              className="h-2.5 w-2.5 rounded-full border border-slate-300"
-                              style={{ backgroundColor: item.color?.hex || '#18181B' }}
-                            />
-                            <span>{item.color?.name || 'Pitch Black'}</span>
-                          </span>
-                        </div>
-                        <p className="mt-2 font-mono text-xs text-slate-500 tabular-nums">
-                          {item.totalFilamentGrams ? `${item.totalFilamentGrams} g` : `${item.unitWeightGrams} g/unit`}{' '}
-                          · {item.estimatedPrintTimeLabel || '--'} ·{' '}
-                          {item.requiredPlates ? `${item.requiredPlates} plate(s) · ` : ''}
-                          <span className="font-semibold text-emerald-700">
-                            {formatRoundedCurrency(item.unitPrice)} each
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4 border-t border-slate-200 pt-3 sm:flex-col sm:items-end sm:border-t-0 sm:pt-0">
-                      <p className="font-display text-xl font-extrabold text-emerald-700 tabular-nums">
-                        {formatRoundedCurrency(
-                          item.materialCost !== undefined &&
-                            item.materialCost !== null &&
-                            item.machineCost !== undefined &&
-                            item.machineCost !== null
-                            ? Math.round(Number(item.materialCost || 0)) +
-                                Math.round(Number(item.machineCost || 0)) +
-                                Math.round(Number(item.otherChargesTotal || 0))
-                            : item.totalPrice
-                        )}
-                      </p>
-
-                      <div className="flex items-center gap-2">
-                        <div className="inline-flex items-center rounded-lg bg-white border border-slate-300">
-                          <button
-                            type="button"
-                            disabled={busy || item.quantity <= 1}
-                            onClick={() => handleQtyChange(item, item.quantity - 1)}
-                            className="flex h-11 w-11 items-center justify-center text-slate-600 hover:text-slate-900 disabled:opacity-40"
-                            aria-label={`Decrease quantity for ${item.fileName}`}
-                          >
-                            <Minus className="h-4 w-4" />
-                          </button>
-                          <span className="min-w-[28px] text-center font-mono text-sm font-bold text-slate-900 tabular-nums">
-                            {item.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleQtyChange(item, item.quantity + 1)}
-                            className="flex h-11 w-11 items-center justify-center text-slate-600 hover:text-slate-900 disabled:opacity-40"
-                            aria-label={`Increase quantity for ${item.fileName}`}
-                          >
-                            <Plus className="h-4 w-4" />
-                          </button>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleRemove(item.id)}
-                          className="flex h-11 w-11 items-center justify-center rounded-lg bg-white border border-slate-300 text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-700 transition-colors"
-                          aria-label={`Remove ${item.fileName}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {cartItems.map((item, index) => (
+              <CartItemCard
+                key={item.id}
+                item={item}
+                index={index}
+                busy={updatingItemId === item.id}
+                onQtyChange={handleQtyChange}
+                onRemove={handleRemove}
+              />
+            ))}
           </div>
 
           {/* Checkout & Order Summary */}
@@ -405,13 +453,10 @@ export default function Cart() {
                       setFulfillmentMethod('delivery');
                       setCheckoutError('');
                     }}
-                    className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors ${
-                      !deliveryEnabled
-                        ? 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-80'
-                        : fulfillmentMethod === 'delivery'
-                        ? 'border-orange-600 bg-orange-50/70 text-slate-900 ring-1 ring-orange-600'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                    }`}
+                    className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors ${getDeliveryButtonStyle(
+                      deliveryEnabled,
+                      fulfillmentMethod
+                    )}`}
                   >
                     <div className="flex w-full items-center justify-between gap-1">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold">
@@ -546,16 +591,7 @@ export default function Cart() {
                         inputMode="numeric"
                         required
                         value={phone}
-                        onChange={(e) => {
-                          const raw = String(e.target.value || '').replace(/\D/g, '');
-                          const cleaned =
-                            raw.length === 12 && raw.startsWith('91')
-                              ? raw.slice(2)
-                              : raw.length === 11 && raw.startsWith('0')
-                              ? raw.slice(1)
-                              : raw.slice(0, 10);
-                          setPhone(cleaned);
-                        }}
+                        onChange={(e) => setPhone(normalizeLocalIndianPhone(e.target.value))}
                         placeholder="9876543210"
                         className="workshop-input rounded-l-none font-mono"
                       />

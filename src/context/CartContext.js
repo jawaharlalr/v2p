@@ -21,6 +21,7 @@ import {
   saveUploadedFileLocally,
 } from '../utils/fileCache';
 import { saveQuoteHistoryLocally } from '../utils/quoteHistory';
+import { generateUniqueId } from '../utils/quotePricing';
 
 const CartContext = createContext(null);
 const PENDING_CART_STORAGE_KEY = 'printo_pending_cart_item';
@@ -175,13 +176,11 @@ export function CartProvider({ children }) {
     sessionStorage.setItem(PENDING_CART_STORAGE_KEY, JSON.stringify(serializable));
   };
 
-  const addToCart = async (itemData) => {
+  const addToCart = useCallback(async (itemData) => {
     if (!itemData.quotationToken) {
       throw new Error('Verified server quotation token is required.');
     }
-    const localFileKey =
-      itemData.localFileKey ||
-      `file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const localFileKey = itemData.localFileKey || generateUniqueId('file');
 
     if (itemData.rawFile) {
       await saveUploadedFileLocally(localFileKey, itemData.rawFile);
@@ -203,12 +202,12 @@ export function CartProvider({ children }) {
     } catch (err) {
       throw new Error(formatFirestoreError(err, 'Unable to save item to cart.'));
     }
-  };
+  }, [user, persistCartItem]);
 
   /**
    * Re-slices with real Creality Print batch arrangement whenever cart quantity changes.
    */
-  const updateItemQuantity = async (item, nextQty) => {
+  const updateItemQuantity = useCallback(async (item, nextQty) => {
     if (!user || !db || !isFirebaseConfigured) return;
     if (!item.sliceConfig || !item.uploadId) {
       throw new Error('This cart item lacks slicing metadata; please re-upload on Quote page.');
@@ -255,16 +254,16 @@ export function CartProvider({ children }) {
       totalPrice: pr.totalPrice,
       quotationToken: result.quotationToken,
     });
-  };
+  }, [user]);
 
-  const removeFromCart = async (cartDocId) => {
+  const removeFromCart = useCallback(async (cartDocId) => {
     if (!user || !db || !isFirebaseConfigured) return;
     const target = cartItems.find((i) => i.id === cartDocId);
     await deleteDoc(doc(db, 'cart', cartDocId));
     if (target?.localFileKey) {
       await deleteUploadedFileLocally(target.localFileKey);
     }
-  };
+  }, [user, cartItems]);
 
   const cartSummary = useMemo(() => {
     const hasMissingPricing = cartItems.some((item) => !item.quotationToken || item.totalPrice == null);
@@ -306,7 +305,7 @@ export function CartProvider({ children }) {
     };
   }, [cartItems]);
 
-  const placeOrder = async ({ shippingAddress, fulfillmentMethod }) => {
+  const placeOrder = useCallback(async ({ shippingAddress, fulfillmentMethod }) => {
     if (!user || !db || !isFirebaseConfigured) {
       throw new Error('You must be signed in with Firebase configured to place an order.');
     }
@@ -461,19 +460,37 @@ export function CartProvider({ children }) {
     );
 
     return { orderId: newOrderRef.id, orderNumber: validatedOrder.orderNumber };
-  };
+  }, [user, cartItems]);
 
-  const value = {
-    cartItems,
-    cartCount: cartItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0),
-    cartLoading,
-    cartError,
-    cartSummary,
-    addToCart,
-    updateItemQuantity,
-    removeFromCart,
-    placeOrder,
-  };
+  const cartCount = useMemo(
+    () => cartItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0),
+    [cartItems]
+  );
+
+  const value = useMemo(
+    () => ({
+      cartItems,
+      cartCount,
+      cartLoading,
+      cartError,
+      cartSummary,
+      addToCart,
+      updateItemQuantity,
+      removeFromCart,
+      placeOrder,
+    }),
+    [
+      cartItems,
+      cartCount,
+      cartLoading,
+      cartError,
+      cartSummary,
+      addToCart,
+      updateItemQuantity,
+      removeFromCart,
+      placeOrder,
+    ]
+  );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }

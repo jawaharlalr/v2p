@@ -2,6 +2,12 @@ import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { Home, FileUp, Package, User } from 'lucide-react';
 
+function getNavItemClass(isActive, highlight) {
+  if (isActive) return 'text-orange-700 bg-orange-50';
+  if (highlight) return 'text-orange-600 hover:bg-zinc-100';
+  return 'text-slate-600 hover:text-slate-900';
+}
+
 export default function MobileBottomNav() {
   const items = [
     { to: '/', label: 'Home', icon: Home, end: true },
@@ -22,13 +28,10 @@ export default function MobileBottomNav() {
             to={to}
             end={end}
             className={({ isActive }) =>
-              `relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-semibold transition-colors ${
-                isActive
-                  ? 'text-orange-700 bg-orange-50'
-                  : highlight
-                  ? 'text-orange-600 hover:bg-zinc-100'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`
+              `relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-semibold transition-colors ${getNavItemClass(
+                isActive,
+                highlight
+              )}`
             }
           >
             <Icon className="h-5 w-5" />
