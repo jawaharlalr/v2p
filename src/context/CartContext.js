@@ -67,7 +67,9 @@ export function CartProvider({ children }) {
 
     if (!db || !isFirebaseConfigured) {
       throw new Error(
-        'Firebase is not configured. Please add your Firebase credentials in .env to save items and orders.'
+        process.env.NODE_ENV === 'production'
+          ? 'Firebase environment variables (REACT_APP_FIREBASE_*) are missing in this deployed build. Add them in Vercel and redeploy.'
+          : 'Firebase is not configured. Please add your Firebase credentials in .env to save items and orders.'
       );
     }
 

@@ -322,7 +322,9 @@ export default function Cart() {
         <div className="mb-6 flex items-start gap-2.5 rounded-lg bg-amber-50 p-4 text-xs text-amber-800 border border-amber-200">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <span>
-            Firebase is currently using placeholder values in <code className="font-mono font-semibold">.env</code>. Configure valid credentials to sync cart items and save orders to Firestore.
+            {process.env.NODE_ENV === 'production'
+              ? 'Firebase environment variables (REACT_APP_FIREBASE_*) were missing during build. Add them in your hosting provider environment variables and redeploy to sync cart items and orders.'
+              : 'Firebase is currently using placeholder values in .env. Configure valid credentials to sync cart items and save orders to Firestore.'}
           </span>
         </div>
       )}

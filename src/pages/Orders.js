@@ -263,7 +263,9 @@ export default function Orders() {
         <div className="mb-6 flex items-start gap-2.5 rounded-lg bg-amber-50 p-4 text-xs text-amber-800 border border-amber-200">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <span>
-            Firebase is not configured yet. Update <code className="font-mono font-semibold">.env</code> with your Firebase credentials to store and track live Firestore orders.
+            {process.env.NODE_ENV === 'production'
+              ? 'Firebase environment variables (REACT_APP_FIREBASE_*) were missing during build. Add them in your hosting provider environment variables and redeploy to track live Firestore orders.'
+              : 'Firebase is not configured yet. Update .env with your Firebase credentials to store and track live Firestore orders.'}
           </span>
         </div>
       )}

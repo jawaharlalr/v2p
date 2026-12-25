@@ -13,9 +13,11 @@ const AuthContext = createContext(null);
 
 function ensureAuthConfigured() {
   if (!auth || !isFirebaseConfigured) {
-    const err = new Error(
-      'Firebase credentials are not configured yet. Add your REACT_APP_FIREBASE_* values in .env and restart the dev server.'
-    );
+    const message =
+      process.env.NODE_ENV === 'production'
+        ? 'Firebase environment variables (REACT_APP_FIREBASE_*) are missing in this deployed build. Add them in Vercel Project Settings → Environment Variables and redeploy.'
+        : 'Firebase credentials are not configured yet. Add your REACT_APP_FIREBASE_* values in .env and restart the dev server.';
+    const err = new Error(message);
     err.code = 'vision2print/firebase-not-configured';
     throw err;
   }

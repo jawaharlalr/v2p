@@ -3,11 +3,19 @@
 const DEFAULT_API_BASE = 'http://localhost:5001';
 
 export function getSlicerApiBase() {
-  let base = process.env.REACT_APP_SLICER_API_URL || DEFAULT_API_BASE;
+  let base = (process.env.REACT_APP_SLICER_API_URL || DEFAULT_API_BASE).trim();
   while (base.endsWith('/')) {
     base = base.slice(0, -1);
   }
-  return base;
+  return base || DEFAULT_API_BASE;
+}
+
+function isNgrokUrl(url) {
+  try {
+    return new URL(url).hostname.includes('ngrok');
+  } catch {
+    return false;
+  }
 }
 
 async function parseErrorResponse(resp) {
@@ -24,11 +32,27 @@ async function parseErrorResponse(resp) {
 }
 
 async function apiFetch(url, options) {
+  const fetchOptions = isNgrokUrl(url)
+    ? {
+        ...options,
+        headers: {
+          ...options?.headers,
+          'ngrok-skip-browser-warning': 'true',
+        },
+      }
+    : options;
+
   try {
-    return await fetch(url, options);
+    return await fetch(url, fetchOptions);
   } catch (err) {
+    const apiBase = getSlicerApiBase();
+    if (process.env.NODE_ENV === 'production' && apiBase === DEFAULT_API_BASE) {
+      throw new Error(
+        `Cannot connect to the backend slicing service (${apiBase}). Set REACT_APP_SLICER_API_URL in your hosting environment variables to your HTTPS backend tunnel URL and redeploy, then click Retry Slicing.`
+      );
+    }
     throw new Error(
-      `Cannot connect to the backend slicing service (${getSlicerApiBase()}). Ensure the server is running and click Retry Slicing.`
+      `Cannot connect to the backend slicing service (${apiBase}). Ensure the server is running and click Retry Slicing.`
     );
   }
 }
