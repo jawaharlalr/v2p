@@ -1139,6 +1139,7 @@ function buildCartItemPayload(part, res) {
     sliceConfig: {
       uploadId: res.uploadId,
       browserEstimated: Boolean(part.isBrowserEstimated),
+      baseTriangleCount: part.parsed.triangleCount || 12,
       baseVolumeCm3: part.parsed.volumeCm3,
       baseSurfaceAreaCm2: part.parsed.surfaceAreaCm2 || 0,
       baseOverhangAreaCm2: part.parsed.overhangAreaCm2 || 0,

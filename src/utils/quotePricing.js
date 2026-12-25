@@ -407,7 +407,7 @@ function computeOrientedMeshMetrics(positions, spanY, normalSign) {
 
     const uny = (ny / dbl) * normalSign;
     const avgY = (y1 + y2 + y3) / 3;
-    if (uny < -0.71 && avgY > bedTol) {
+    if (uny < -0.82 && avgY > bedTol) {
       overhangAreaMm2 += area;
       overhangVolMm3 += area * (-uny) * avgY;
     }
@@ -538,6 +538,7 @@ function buildParsedMeshPayload(rawPositions, signedVolumeMm3, parseMethod) {
 
   return {
     parseMethod,
+    triangleCount: Math.floor(rawPositions.length / 9),
     volumeCm3,
     surfaceAreaCm2: oriented.surfaceAreaCm2,
     overhangAreaCm2: oriented.overhangAreaCm2,
@@ -1396,10 +1397,22 @@ export function calculateLiveFirestorePricing({
   };
 }
 
-const ENDER3_SECONDS_PER_GRAM = {
-  PLA: 154,
-  PETG: 185,
-  TPU: 275,
+const ENDER3_SHELL_SEC_PER_GRAM = {
+  PLA: 158,
+  PETG: 186,
+  TPU: 276,
+};
+
+const ENDER3_INFILL_SEC_PER_GRAM = {
+  PLA: 142,
+  PETG: 168,
+  TPU: 266,
+};
+
+const ENDER3_ACCEL_SENSITIVITY = {
+  PLA: 1.0,
+  PETG: 0.25,
+  TPU: 0.05,
 };
 
 const ENDER3_LAYER_OVERHEAD_SECONDS = {
@@ -1407,6 +1420,26 @@ const ENDER3_LAYER_OVERHEAD_SECONDS = {
   PETG: 4.8,
   TPU: 6.8,
 };
+
+function computeBrowserGeomSlowdown({
+  triangleCount,
+  scaledVolumeCm3,
+  scaledLenMm,
+  scaledWidMm,
+  scaledHgtMm,
+  materialId,
+}) {
+  const bboxCm3 = Math.max(0.1, (scaledLenMm * scaledWidMm * scaledHgtMm) / 1000);
+  const bboxFill = Math.min(1, scaledVolumeCm3 / bboxCm3);
+  const triCount = Math.max(12, Number(triangleCount || 12));
+  const triFactor =
+    triCount > 100 ? Math.min(0.14, Math.log10(triCount / 100) * 0.05) : 0;
+  const xyAreaMm2 = scaledLenMm * scaledWidMm;
+  const sparseIslandFactor =
+    Math.max(0, 0.35 - bboxFill) * Math.min(1, xyAreaMm2 / 4000) * 0.65;
+  const accelSens = ENDER3_ACCEL_SENSITIVITY[materialId] ?? 0.5;
+  return 1 + (triFactor + sparseIslandFactor) * accelSens;
+}
 
 /**
  * Computes complete client-side analysis & quotation compatible with Quote.js and CartContext.js.
@@ -1465,17 +1498,18 @@ export function buildBrowserSliceResult({
   );
 
   // Creality Print Ender-3 V3 SE shell + infill mass model (0.4mm nozzle)
-  const tShellCm = 0.052 + (clampedWalls - 1) * 0.042;
-  const shellRatio = 1 - Math.exp(-(scaledAreaCm2 * tShellCm) / scaledVolumeCm3);
-  const shellVolCm3 = scaledVolumeCm3 * shellRatio;
+  const tShellCm = 0.044 + (clampedWalls - 1) * 0.04;
+  const shellVolCm3 = Math.min(scaledVolumeCm3 * 0.96, scaledAreaCm2 * tShellCm * 0.94);
   const coreVolCm3 = Math.max(0, scaledVolumeCm3 - shellVolCm3);
   const unitModelCm3 = shellVolCm3 + coreVolCm3 * (clampedInfill / 100);
-  const flowCorr = materialId === 'TPU' ? 1.0 : 0.96;
-  const unitModelGrams = unitModelCm3 * density * flowCorr + 0.09;
-  const unitSupportGrams =
-    supportsEnabled && scaledOverhangVolCm3 > 0.15
-      ? (scaledOverhangVolCm3 * 0.17 + scaledOverhangAreaCm2 * 0.02) * density
+  const flowCorr = materialId === 'TPU' ? 1.0 : 0.95;
+  const unitModelGrams = unitModelCm3 * density * flowCorr + 0.08;
+  const shellFrac = shellVolCm3 / Math.max(0.05, unitModelCm3);
+  const rawSupportGrams =
+    supportsEnabled && scaledOverhangVolCm3 > 0.6
+      ? (scaledOverhangVolCm3 * 0.12 + scaledOverhangAreaCm2 * 0.35) * density
       : 0;
+  const unitSupportGrams = Math.min(rawSupportGrams, unitModelGrams * 0.85);
   const unitGramsExact = unitModelGrams + unitSupportGrams;
 
   const perUnitFilamentGrams = Math.round(Math.max(0.2, unitGramsExact) * 10) / 10;
@@ -1490,17 +1524,29 @@ export function buildBrowserSliceResult({
     quantity: qty,
   });
 
-  const matSecPerGram = ENDER3_SECONDS_PER_GRAM[materialId] || 165;
+  const shellRate = ENDER3_SHELL_SEC_PER_GRAM[materialId] || 165;
+  const infillRate = ENDER3_INFILL_SEC_PER_GRAM[materialId] || 150;
+  const effSecPerGram = shellFrac * shellRate + (1 - shellFrac) * infillRate;
+  const geomSlowdown = computeBrowserGeomSlowdown({
+    triangleCount: parsed?.triangleCount,
+    scaledVolumeCm3,
+    scaledLenMm,
+    scaledWidMm,
+    scaledHgtMm,
+    materialId,
+  });
   const baseLayerSec = ENDER3_LAYER_OVERHEAD_SECONDS[materialId] || 4.3;
-  const lhScale = Math.pow(0.2 / Math.max(0.08, layerNum), 0.9);
+  const lhScale = 0.2 / Math.max(0.08, layerNum);
   const totalLayerCount = Math.max(1, Math.round(scaledHgtMm / Math.max(0.08, layerNum)));
-  const xyFactor = Math.min(1.0, Math.max(0.28, Math.max(scaledLenMm, scaledWidMm) / 45.0));
+  const minFootprint = Math.min(scaledLenMm, scaledWidMm);
+  const xyMinFloor = minFootprint < 2 ? 0.28 : 0.56;
+  const xyFactor = Math.min(1.0, Math.max(xyMinFloor, Math.max(scaledLenMm, scaledWidMm) / 45.0));
   const layerOverheadSec = baseLayerSec * xyFactor;
   const perUnitSeconds =
-    unitGramsExact * matSecPerGram * lhScale +
-    unitSupportGrams * 90 +
+    unitModelGrams * effSecPerGram * geomSlowdown * lhScale +
+    unitSupportGrams * (effSecPerGram * lhScale + 90) +
     totalLayerCount * layerOverheadSec;
-  const batchEfficiency = qty === 1 ? 1.0 : Math.max(0.86, 1.0 - 0.04 * Math.min(4, qty - 1));
+  const batchEfficiency = qty <= 2 ? 1.0 : Math.max(0.86, 1.0 - 0.04 * Math.min(4, qty - 2));
   const estimatedPrintTimeSeconds = Math.max(
     60,
     Math.round(qty * perUnitSeconds * batchEfficiency + 50)

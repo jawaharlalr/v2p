@@ -89,6 +89,7 @@ function recomputeClientBatchItem(item, clampedQty, { materials, pricingConfig }
   const hasBase = Boolean(cfg.baseVolumeCm3 && cfg.baseDimensions);
   const parsed = hasBase
     ? {
+        triangleCount: Number(cfg.baseTriangleCount || 12),
         volumeCm3: cfg.baseVolumeCm3,
         surfaceAreaCm2: Number(cfg.baseSurfaceAreaCm2 || 0),
         overhangAreaCm2: Number(cfg.baseOverhangAreaCm2 || 0),
