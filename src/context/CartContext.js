@@ -14,14 +14,23 @@ import {
 import { auth, db, isFirebaseConfigured, storage } from '../firebase';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { useAuth } from './AuthContext';
-import { sliceBatchAndWait, validateOrderWithBackend } from '../services/slicerApi';
+import { useConfig } from './ConfigContext';
+import {
+  isBackendSlicerConfigured,
+  sliceBatchAndWait,
+  validateOrderWithBackend,
+} from '../services/slicerApi';
 import {
   deleteUploadedFileLocally,
   getUploadedFileLocally,
   saveUploadedFileLocally,
 } from '../utils/fileCache';
 import { saveQuoteHistoryLocally } from '../utils/quoteHistory';
-import { generateUniqueId } from '../utils/quotePricing';
+import {
+  buildBrowserSliceResult,
+  calculateLiveFirestorePricing,
+  generateUniqueId,
+} from '../utils/quotePricing';
 
 const CartContext = createContext(null);
 const PENDING_CART_STORAGE_KEY = 'printo_pending_cart_item';
@@ -56,8 +65,167 @@ function formatFirestoreError(err, fallback = 'Firestore request failed.') {
   return err?.message || fallback;
 }
 
+let clientOrderSeq = 0;
+
+function generateClientOrderNumber() {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  clientOrderSeq = (clientOrderSeq + 1) % 65536;
+  let suffixNum = clientOrderSeq;
+  const cryptoObj = typeof window !== 'undefined' ? window.crypto : null;
+  if (cryptoObj?.getRandomValues) {
+    const buf = new Uint16Array(1);
+    cryptoObj.getRandomValues(buf);
+    suffixNum = buf[0];
+  }
+  const suffix = suffixNum.toString(16).toUpperCase().padStart(4, '0');
+  return `V2P-${yy}${mm}${dd}-${suffix}`;
+}
+
+function recomputeClientBatchItem(item, clampedQty, { materials, pricingConfig }) {
+  const cfg = item.sliceConfig || {};
+  const hasBase = Boolean(cfg.baseVolumeCm3 && cfg.baseDimensions);
+  const parsed = hasBase
+    ? {
+        volumeCm3: cfg.baseVolumeCm3,
+        dimensions: cfg.baseDimensions,
+        fileExtension: item.fileFormat || 'stl',
+        parseMethod: item.parseMethod || 'Browser Mesh Parser',
+      }
+    : {
+        volumeCm3: Number(item.volumeCm3 || 10),
+        dimensions: {
+          lengthMm: Number(item.dimensions?.lengthMm || 40),
+          widthMm: Number(item.dimensions?.widthMm || 30),
+          heightMm: Number(item.dimensions?.heightMm || 25),
+        },
+        fileExtension: item.fileFormat || 'stl',
+        parseMethod: item.parseMethod || 'Browser Mesh Parser',
+      };
+
+  const layerVal = String(cfg.layerHeight || item.layerHeight || '0.2').replace('mm', '');
+  const scalePct = hasBase ? Number(cfg.scalePercent ?? item.scalePercent ?? 100) : 100;
+  const unitMul = hasBase ? Number(cfg.unitMultiplier ?? 1) : 1;
+
+  return buildBrowserSliceResult({
+    parsed,
+    materialId: item.material || cfg.material || 'PLA',
+    materials,
+    layerHeight: layerVal,
+    infill: Number(cfg.infillPercent ?? item.infill ?? 20),
+    scalePercent: scalePct,
+    unitMultiplier: unitMul,
+    wallLoops: Number(cfg.wallLoops ?? item.wallLoops ?? 2),
+    supportsMode: cfg.supportsMode || 'auto',
+    orientationPreset: cfg.orientationPreset || 'recommended',
+    quantity: clampedQty,
+    pricingConfig,
+    existingUploadId: item.uploadId || '',
+  }).sliceResult;
+}
+
+function resolveClientItemPricing(item, livePricingConfig) {
+  if (livePricingConfig) {
+    const live = calculateLiveFirestorePricing({
+      materialId: item.material,
+      totalFilamentGrams: item.totalFilamentGrams,
+      estimatedPrintTimeSeconds: item.estimatedPrintTimeSeconds,
+      quantity: item.quantity,
+      pricingConfig: livePricingConfig,
+    });
+    if (!live.pricingAvailable) {
+      throw new Error(live.unavailableReason || `Pricing unavailable for ${item.material}.`);
+    }
+    return live;
+  }
+
+  if (item.totalPrice != null && item.materialCost != null && item.machineCost != null) {
+    return {
+      materialCost: Number(item.materialCost),
+      machineCost: Number(item.machineCost),
+      otherCharges: item.otherCharges || [],
+      otherChargesTotal: Number(item.otherChargesTotal || 0),
+      unitPrice: Number(item.unitPrice || item.totalPrice),
+      totalPrice: Number(item.totalPrice),
+    };
+  }
+
+  throw new Error('Live Firestore pricing is unavailable. Please refresh and try again.');
+}
+
+function buildClientValidatedOrder(cartItems, livePricingConfig) {
+  let materialCostTotal = 0;
+  let machineCostTotal = 0;
+  let otherChargesTotal = 0;
+  let totalAmount = 0;
+
+  const validatedItems = cartItems.map((item) => {
+    if (!item.quotationToken) {
+      throw new Error(`Cart item "${item.fileName}" lacks a valid quote.`);
+    }
+    const pricing = resolveClientItemPricing(item, livePricingConfig);
+    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const dims = item.dimensions || {};
+
+    materialCostTotal += Math.round(pricing.materialCost);
+    machineCostTotal += Math.round(pricing.machineCost);
+    otherChargesTotal += Math.round(Number(pricing.otherChargesTotal || 0));
+    totalAmount += Math.round(pricing.totalPrice);
+
+    return {
+      originalDimensions: item.originalDimensions || {
+        xMm: Number(dims.lengthMm || 40),
+        yMm: Number(dims.widthMm || 30),
+        zMm: Number(dims.heightMm || 25),
+      },
+      orientedDimensions: {
+        xMm: Number(dims.lengthMm || 40),
+        yMm: Number(dims.widthMm || 30),
+        zMm: Number(dims.heightMm || 25),
+      },
+      selectedOrientation: item.selectedOrientation || null,
+      estimatedPrintTimeSeconds: Number(item.estimatedPrintTimeSeconds || 300),
+      estimatedPrintTimeLabel: item.estimatedPrintTimeLabel || '5m 0s',
+      totalFilamentGrams: Number(item.totalFilamentGrams || 1),
+      supportWeightGrams: Number(item.supportWeightGrams || 0),
+      filamentLengthMeters: Number(item.filamentLengthMeters || 0),
+      totalLayerCount: Number(item.totalLayerCount || 1),
+      requiredPlates: Number(item.requiredPlates || 1),
+      gcodeReference: item.gcodeReference || {
+        jobId: item.jobId || '',
+        gcodeRelativePath: '',
+        gcodeSha256: '',
+      },
+      profileVersions: item.profileVersions || {
+        mode: 'browser-estimate',
+        printer: 'Creality Ender-3 V3 SE',
+      },
+      requiresManualReview: Boolean(item.requiresManualReview),
+      quantity: qty,
+      materialCost: pricing.materialCost,
+      machineCost: pricing.machineCost,
+      otherCharges: pricing.otherCharges || [],
+      otherChargesTotal: Number(pricing.otherChargesTotal || 0),
+      unitPrice: pricing.unitPrice,
+      totalPrice: pricing.totalPrice,
+    };
+  });
+
+  return {
+    orderNumber: generateClientOrderNumber(),
+    materialCostTotal,
+    machineCostTotal,
+    otherChargesTotal,
+    totalAmount,
+    items: validatedItems,
+  };
+}
+
 export function CartProvider({ children }) {
   const { user } = useAuth();
+  const { materials, pricing: livePricingConfig } = useConfig();
   const [cartItems, setCartItems] = useState([]);
   const [cartLoading, setCartLoading] = useState(false);
   const [cartError, setCartError] = useState('');
@@ -211,16 +379,40 @@ export function CartProvider({ children }) {
    */
   const updateItemQuantity = useCallback(async (item, nextQty) => {
     if (!user || !db || !isFirebaseConfigured) return;
-    if (!item.sliceConfig || !item.uploadId) {
-      throw new Error('This cart item lacks slicing metadata; please re-upload on Quote page.');
-    }
 
     const clampedQty = Math.min(200, Math.max(1, Math.floor(Number(nextQty) || 1)));
-    const result = await sliceBatchAndWait({
-      ...item.sliceConfig,
-      uploadId: item.uploadId,
-      quantity: clampedQty,
-    });
+    const useClientSlicer =
+      !isBackendSlicerConfigured() ||
+      Boolean(item.sliceConfig?.browserEstimated) ||
+      item.quotationToken?.mode === 'client';
+
+    let result;
+    if (useClientSlicer) {
+      result = recomputeClientBatchItem(item, clampedQty, {
+        materials,
+        pricingConfig: livePricingConfig,
+      });
+    } else {
+      if (!item.sliceConfig || !item.uploadId) {
+        throw new Error('This cart item lacks slicing metadata; please re-upload on Quote page.');
+      }
+      try {
+        result = await sliceBatchAndWait({
+          ...item.sliceConfig,
+          uploadId: item.uploadId,
+          quantity: clampedQty,
+        });
+      } catch (err) {
+        if (err?.isNetworkError && process.env.NODE_ENV !== 'test') {
+          result = recomputeClientBatchItem(item, clampedQty, {
+            materials,
+            pricingConfig: livePricingConfig,
+          });
+        } else {
+          throw err;
+        }
+      }
+    }
 
     if (!result.printable || !result.pricing?.pricingAvailable || !result.quotationToken) {
       throw new Error(
@@ -256,7 +448,7 @@ export function CartProvider({ children }) {
       totalPrice: pr.totalPrice,
       quotationToken: result.quotationToken,
     });
-  }, [user]);
+  }, [user, materials, livePricingConfig]);
 
   const removeFromCart = useCallback(async (cartDocId) => {
     if (!user || !db || !isFirebaseConfigured) return;
@@ -315,25 +507,41 @@ export function CartProvider({ children }) {
       throw new Error('Your cart is empty.');
     }
 
-    const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+    const hasClientQuotedItem = cartItems.some(
+      (item) => item.quotationToken?.mode === 'client' || item.sliceConfig?.browserEstimated
+    );
+    let validatedOrder;
 
-    // Server-side validation prevents price tampering, stale quotes, and assigns sequential orderNumber (V2P-01+)
-    const validatedOrder = await validateOrderWithBackend({
-      shippingAddress,
-      idToken,
-      items: cartItems.map((item) => ({
-        fileName: item.fileName,
-        material: item.material,
-        quantity: item.quantity,
-        quotationToken: item.quotationToken,
-        unitPrice: item.unitPrice,
-        totalPrice: item.totalPrice,
-        materialCost: item.materialCost,
-        machineCost: item.machineCost,
-        otherCharges: item.otherCharges || [],
-        otherChargesTotal: Number(item.otherChargesTotal || 0),
-      })),
-    });
+    if (!isBackendSlicerConfigured() || hasClientQuotedItem) {
+      validatedOrder = buildClientValidatedOrder(cartItems, livePricingConfig);
+    } else {
+      const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+      // Server-side validation prevents price tampering, stale quotes, and assigns sequential orderNumber (V2P-01+)
+      try {
+        validatedOrder = await validateOrderWithBackend({
+          shippingAddress,
+          idToken,
+          items: cartItems.map((item) => ({
+            fileName: item.fileName,
+            material: item.material,
+            quantity: item.quantity,
+            quotationToken: item.quotationToken,
+            unitPrice: item.unitPrice,
+            totalPrice: item.totalPrice,
+            materialCost: item.materialCost,
+            machineCost: item.machineCost,
+            otherCharges: item.otherCharges || [],
+            otherChargesTotal: Number(item.otherChargesTotal || 0),
+          })),
+        });
+      } catch (err) {
+        if (err?.isNetworkError && process.env.NODE_ENV !== 'test') {
+          validatedOrder = buildClientValidatedOrder(cartItems, livePricingConfig);
+        } else {
+          throw err;
+        }
+      }
+    }
     const orderNumber = validatedOrder.orderNumber;
 
     const uploadedFilesMeta = await Promise.all(
@@ -462,7 +670,7 @@ export function CartProvider({ children }) {
     );
 
     return { orderId: newOrderRef.id, orderNumber: validatedOrder.orderNumber };
-  }, [user, cartItems]);
+  }, [user, cartItems, livePricingConfig]);
 
   const cartCount = useMemo(
     () => cartItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0),

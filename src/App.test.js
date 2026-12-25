@@ -6,6 +6,8 @@ import Layout from './components/Layout';
 import {
   autoOrientMeshForPrint,
   buildBoxMeshPositions,
+  buildBrowserSliceResult,
+  calculateLiveFirestorePricing,
   calculateQuotePricing,
   formatCurrency,
   parse3DModelFile,
@@ -33,7 +35,7 @@ import {
 } from './context/ConfigContext';
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
-import { resolveLiveHourlyRate } from './pages/Quote';
+import Quote, { resolveLiveHourlyRate } from './pages/Quote';
 
 beforeEach(() => {
   window.history.pushState({}, '', '/');
@@ -1014,4 +1016,151 @@ test('resolveLiveHourlyRate resolves per-material machine hourly costs with lega
     )
   ).toBeNull();
   expect(resolveLiveHourlyRate({ machineHourlyRateInr: 60 }, 'PETG')).toBe(60);
+});
+
+test('calculateLiveFirestorePricing and buildBrowserSliceResult compute Firestore INR pricing and block oversized parts', async () => {
+  const firestorePricing = {
+    currency: 'INR',
+    machineHourlyRateInr: 15,
+    machineHourlyRateByMaterialInr: { PLA: 15, PETG: 31, TPU: null },
+    materialCostPerGramInr: { PLA: 5, PETG: 1.5, TPU: 1.5 },
+    otherCharges: [
+      { id: 'c1', title: 'Labour', amountInr: 40, active: true },
+      { id: 'c2', title: 'DisabledFee', amountInr: 99, active: false },
+    ],
+  };
+
+  const pricing = calculateLiveFirestorePricing({
+    materialId: 'PLA',
+    totalFilamentGrams: 10,
+    estimatedPrintTimeSeconds: 7200,
+    quantity: 2,
+    pricingConfig: firestorePricing,
+  });
+  expect(pricing.pricingAvailable).toBe(true);
+  expect(pricing.materialCost).toBe(50);
+  expect(pricing.machineCost).toBe(30);
+  expect(pricing.otherChargesTotal).toBe(40);
+  expect(pricing.totalPrice).toBe(120);
+  expect(pricing.unitPrice).toBe(60);
+
+  const missingRate = calculateLiveFirestorePricing({
+    materialId: 'TPU',
+    totalFilamentGrams: 10,
+    estimatedPrintTimeSeconds: 3600,
+    quantity: 1,
+    pricingConfig: firestorePricing,
+  });
+  expect(missingRate.pricingAvailable).toBe(false);
+  expect(missingRate.unitPrice).toBeNull();
+
+  const stlFile = new File(
+    ['solid box\nvertex 0 0 0\nvertex 30 0 0\nvertex 0 20 10\nendsolid box'],
+    'bracket.stl',
+    { type: 'model/stl' }
+  );
+  const parsed = await parse3DModelFile(stlFile);
+
+  const browserQuote = buildBrowserSliceResult({
+    parsed,
+    materialId: 'PLA',
+    layerHeight: '0.2',
+    infill: 20,
+    quantity: 1,
+    pricingConfig: firestorePricing,
+  });
+  expect(browserQuote.sliceResult.printable).toBe(true);
+  expect(browserQuote.sliceResult.pricing.pricingAvailable).toBe(true);
+  expect(browserQuote.sliceResult.quotationToken.mode).toBe('client');
+  expect(browserQuote.sliceResult.pricing.otherChargesTotal).toBe(40);
+
+  const oversized = buildBrowserSliceResult({
+    parsed: {
+      fileExtension: 'stl',
+      volumeCm3: 200,
+      dimensions: { lengthMm: 260, widthMm: 50, heightMm: 50 },
+    },
+    materialId: 'PLA',
+    quantity: 1,
+    pricingConfig: firestorePricing,
+  });
+  expect(oversized.sliceResult.printable).toBe(false);
+  expect(oversized.sliceResult.quotationToken).toBeNull();
+  expect(oversized.sliceResult.safety.fatalBlockers.length).toBeGreaterThan(0);
+});
+
+test('Quote page quotes locally using Firestore pricing in browser-only mode without backend requests', async () => {
+  const prevSlicerMode = process.env.REACT_APP_SLICER_MODE;
+  process.env.REACT_APP_SLICER_MODE = 'browser';
+  const fetchSpy = jest.spyOn(global, 'fetch');
+
+  const livePricing = {
+    currency: 'INR',
+    machineHourlyRateInr: 15,
+    machineHourlyRateByMaterialInr: { PLA: 15, PETG: 31, TPU: null },
+    materialCostPerGramInr: { PLA: 5, PETG: 1.5, TPU: 1.5 },
+    otherCharges: [{ id: 'pack', title: 'Packing', amountInr: 15, active: true }],
+  };
+
+  try {
+    render(
+      <MemoryRouter
+        initialEntries={['/quote']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <ConfigContext.Provider
+          value={{
+            storefront: normalizeStorefront(),
+            technologies: normalizeTechnologies(),
+            materials: normalizeMaterials(),
+            colors: normalizeColors(),
+            layerHeights: normalizeLayerHeights(),
+            infillOptions: normalizeInfillOptions(),
+            pricing: livePricing,
+          }}
+        >
+          <AuthProvider>
+            <CartProvider>
+              <Quote />
+            </CartProvider>
+          </AuthProvider>
+        </ConfigContext.Provider>
+      </MemoryRouter>
+    );
+
+    const stlFile = new File(
+      ['solid p\nvertex 0 0 0\nvertex 40 0 0\nvertex 0 30 20\nendsolid p'],
+      'browser_bracket.stl',
+      { type: 'model/stl' }
+    );
+    const fileInput = document.getElementById('model-file-upload');
+    fireEvent.change(fileInput, { target: { files: [stlFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('browser_bracket.stl')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Slicing unavailable/i)).not.toBeInTheDocument();
+
+    const addBtn = screen.getByRole('button', { name: /Sign In & Add to Cart/i });
+    expect(addBtn).toBeEnabled();
+
+    const qtyInput = screen.getByLabelText(/Quantity for browser_bracket\.stl/i);
+    const initialLineText = screen.getByTestId(/line-total-/).textContent;
+    fireEvent.change(qtyInput, { target: { value: '3' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(/line-total-/).textContent).not.toBe(initialLineText);
+    });
+
+    fireEvent.change(screen.getByLabelText('Material'), { target: { value: 'TPU' } });
+    await waitFor(() => {
+      expect(screen.getAllByText(/Pricing Unavailable/i).length).toBeGreaterThanOrEqual(1);
+    });
+
+    const slicerCalls = fetchSpy.mock.calls.filter(([url]) => String(url).includes('/api/v1/'));
+    expect(slicerCalls).toHaveLength(0);
+  } finally {
+    process.env.REACT_APP_SLICER_MODE = prevSlicerMode;
+    fetchSpy.mockRestore();
+  }
 });

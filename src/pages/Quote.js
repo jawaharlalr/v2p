@@ -20,15 +20,18 @@ import { useConfig } from '../context/ConfigContext';
 import {
   ALLOWED_MODEL_EXTENSIONS,
   MAX_MODEL_FILE_BYTES,
+  buildBrowserSliceResult,
   formatCurrency,
   formatRoundedCurrency,
   generateUniqueId,
   parse3DModelFile,
+  resolveLiveHourlyRate,
   rotateCadToWebGLPositions,
 } from '../utils/quotePricing';
 import {
   enqueueSliceJob,
   fetchPreviewMeshPositions,
+  isBackendSlicerConfigured,
   reanalyzeUpload,
   subscribeToSliceJob,
   uploadAndAnalyzeModel,
@@ -45,6 +48,8 @@ import {
 } from '../components/SkeletonLoader';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
+
+export { resolveLiveHourlyRate };
 
 function formatFileSize(bytes) {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
@@ -147,6 +152,36 @@ async function buildUpdatedPartFromAnalysis(partSnapshot, analysis) {
   };
 }
 
+function buildBrowserQuotedPart(partSnapshot, { materials, pricingConfig }) {
+  const { analysis, sliceResult } = buildBrowserSliceResult({
+    parsed: partSnapshot.parsed,
+    materialId: partSnapshot.materialId,
+    materials,
+    layerHeight: partSnapshot.layerHeight,
+    infill: partSnapshot.infill,
+    scalePercent: partSnapshot.scalePercent,
+    unitMultiplier: partSnapshot.unitMultiplier,
+    wallLoops: partSnapshot.wallLoops,
+    supportsMode: partSnapshot.supportsMode,
+    orientationPreset: partSnapshot.orientationPreset,
+    quantity: partSnapshot.quantity,
+    pricingConfig,
+    existingUploadId: partSnapshot.uploadId || '',
+  });
+
+  return {
+    ...partSnapshot,
+    isBrowserEstimated: true,
+    uploadId: analysis.uploadId,
+    analysis,
+    sliceResult,
+    sliceState: 'ready',
+    sliceStale: false,
+    statusMessage: 'Instant quote ready',
+    errorMessage: '',
+  };
+}
+
 function QuoteDropzoneCard({
   fileInputRef,
   isDragging,
@@ -223,25 +258,6 @@ function QuoteDropzoneCard({
       )}
     </section>
   );
-}
-
-export function resolveLiveHourlyRate(pricingConfig, materialId) {
-  const byMaterial = pricingConfig?.machineHourlyRateByMaterialInr;
-  if (byMaterial && typeof byMaterial === 'object') {
-    const explicitVal = byMaterial[materialId];
-    if (typeof explicitVal === 'number' && Number.isFinite(explicitVal) && explicitVal >= 0) {
-      return explicitVal;
-    }
-    const hasExplicitKey = Object.hasOwn(byMaterial, materialId);
-    const hasAnyConfigured = Object.values(byMaterial).some(
-      (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0
-    );
-    if (hasAnyConfigured && hasExplicitKey) {
-      return null;
-    }
-  }
-  const scalar = pricingConfig?.machineHourlyRateInr;
-  return typeof scalar === 'number' && Number.isFinite(scalar) && scalar >= 0 ? scalar : null;
 }
 
 function resolveAppliedMatRate(pricing, livePricingConfig, materialId, slicing) {
@@ -775,11 +791,11 @@ function QuotePartCard({
 
   const orientedMeshPositions = useMemo(() => {
     const raw = part.parsed?.rawCadPositions;
-    if (raw && raw.length >= 9) {
+    if (!part.isBrowserEstimated && raw && raw.length >= 9) {
       return rotateCadToWebGLPositions(raw, orientationInfo?.rotationMatrix || null);
     }
     return part.parsed.meshPositions;
-  }, [part.parsed, orientationInfo]);
+  }, [part.parsed, part.isBrowserEstimated, orientationInfo]);
 
   const printDims = orientationInfo?.dimensions;
   const visibleMaterials = useMemo(() => {
@@ -1122,6 +1138,9 @@ function buildCartItemPayload(part, res) {
     requiresManualReview: res.safety?.requiresManualReview || false,
     sliceConfig: {
       uploadId: res.uploadId,
+      browserEstimated: Boolean(part.isBrowserEstimated),
+      baseVolumeCm3: part.parsed.volumeCm3,
+      baseDimensions: part.parsed.dimensions,
       unitMultiplier: part.unitMultiplier,
       unitConfirmed: part.unitConfirmed,
       scalePercent: part.scalePercent,
@@ -1195,9 +1214,40 @@ export default function Quote() {
     };
   }, []);
 
+  useEffect(() => {
+    setParts((prev) => {
+      let changed = false;
+      const next = prev.map((part) => {
+        if (!part.isBrowserEstimated) return part;
+        changed = true;
+        return buildBrowserQuotedPart(part, {
+          materials,
+          pricingConfig: livePricingConfig,
+        });
+      });
+      return changed ? next : prev;
+    });
+  }, [livePricingConfig, materials]);
+
+  const applyBrowserFallback = (partId, snapshot) => {
+    setParts((prev) =>
+      updatePartById(prev, partId, (p) =>
+        buildBrowserQuotedPart(p || snapshot, {
+          materials,
+          pricingConfig: livePricingConfig,
+        })
+      )
+    );
+  };
+
   const triggerBackendSlice = async (partSnapshot) => {
     const partId = partSnapshot.id;
     if (!partSnapshot.uploadId) return;
+
+    if (partSnapshot.isBrowserEstimated || !isBackendSlicerConfigured()) {
+      applyBrowserFallback(partId, partSnapshot);
+      return;
+    }
 
     if (sseCleanupsRef.current[partId]) {
       sseCleanupsRef.current[partId]();
@@ -1264,6 +1314,10 @@ export default function Quote() {
         },
       });
     } catch (err) {
+      if (err?.isNetworkError && process.env.NODE_ENV !== 'test') {
+        applyBrowserFallback(partId, partSnapshot);
+        return;
+      }
       setParts((prev) =>
         updatePartById(prev, partId, (p) => ({
           ...p,
@@ -1279,6 +1333,11 @@ export default function Quote() {
     const partId = partSnapshot.id;
     const file = partSnapshot.rawFile;
     if (!file) return;
+
+    if (!isBackendSlicerConfigured()) {
+      applyBrowserFallback(partId, partSnapshot);
+      return;
+    }
 
     setParts((prev) =>
       updatePartById(prev, partId, (p) => ({
@@ -1300,6 +1359,10 @@ export default function Quote() {
       setParts((prev) => updatePartById(prev, partId, () => updated));
       void triggerBackendSlice(updated);
     } catch (err) {
+      if (err?.isNetworkError && process.env.NODE_ENV !== 'test') {
+        applyBrowserFallback(partId, partSnapshot);
+        return;
+      }
       setParts((prev) =>
         updatePartById(prev, partId, (p) => ({
           ...p,
@@ -1368,6 +1431,7 @@ export default function Quote() {
   const handleUpdatePart = (partId, patch, options) => {
     const shouldReslice = options?.reslice !== false;
     setAddedPartIds((prev) => ({ ...prev, [partId]: false }));
+    clearTimeout(sliceTimersRef.current[partId]);
 
     setParts((prev) =>
       updatePartById(prev, partId, (p) => {
@@ -1376,8 +1440,14 @@ export default function Quote() {
           ...patch,
           ...(shouldReslice ? { sliceStale: true, stageHistory: [] } : {}),
         };
-        if (shouldReslice && merged.uploadId) {
-          clearTimeout(sliceTimersRef.current[partId]);
+        if (!shouldReslice) return merged;
+        if (merged.isBrowserEstimated || !isBackendSlicerConfigured()) {
+          return buildBrowserQuotedPart(merged, {
+            materials,
+            pricingConfig: livePricingConfig,
+          });
+        }
+        if (merged.uploadId) {
           sliceTimersRef.current[partId] = setTimeout(() => {
             void triggerBackendSlice(merged);
           }, 280);
@@ -1389,6 +1459,11 @@ export default function Quote() {
 
   const handleConfirmUnits = async (part, multiplier) => {
     if (!part.uploadId) return;
+    if (part.isBrowserEstimated || !isBackendSlicerConfigured()) {
+      const updated = { ...part, unitMultiplier: multiplier, unitConfirmed: true };
+      applyBrowserFallback(part.id, updated);
+      return;
+    }
     setParts((prev) =>
       updatePartById(prev, part.id, (p) => ({
         ...p,
@@ -1418,6 +1493,14 @@ export default function Quote() {
       setParts((prev) => updatePartById(prev, part.id, () => updated));
       void triggerBackendSlice(updated);
     } catch (err) {
+      if (err?.isNetworkError && process.env.NODE_ENV !== 'test') {
+        applyBrowserFallback(part.id, {
+          ...part,
+          unitMultiplier: multiplier,
+          unitConfirmed: true,
+        });
+        return;
+      }
       setParts((prev) =>
         updatePartById(prev, part.id, (p) => ({
           ...p,
@@ -1554,7 +1637,9 @@ export default function Quote() {
           onClose={() => setInspectorState({ open: false, partId: null })}
           fileName={inspectedPart.parsed.fileName}
           meshPositions={inspectedPart.parsed.meshPositions}
-          rawCadPositions={inspectedPart.parsed.rawCadPositions}
+          rawCadPositions={
+            inspectedPart.isBrowserEstimated ? null : inspectedPart.parsed.rawCadPositions
+          }
           rotationMatrix={inspectedOrient?.rotationMatrix || null}
           dimensions={
             inspectedOrient?.dimensions || {

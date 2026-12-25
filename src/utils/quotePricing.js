@@ -428,6 +428,34 @@ export function autoOrientMeshForPrint(rawPositions) {
   };
 }
 
+function computeSignedTriangleVolumeMm3(x1, y1, z1, x2, y2, z2, x3, y3, z3) {
+  const v321 = x3 * y2 * z1;
+  const v231 = x2 * y3 * z1;
+  const v312 = x3 * y1 * z2;
+  const v132 = x1 * y3 * z2;
+  const v213 = x2 * y1 * z3;
+  const v123 = x1 * y2 * z3;
+  return (1.0 / 6.0) * (-v321 + v231 + v312 - v132 - v213 + v123);
+}
+
+function computeSignedPositionsVolumeMm3(positions) {
+  let signedVolumeMm3 = 0;
+  for (let b = 0; b + 8 < positions.length; b += 9) {
+    signedVolumeMm3 += computeSignedTriangleVolumeMm3(
+      positions[b],
+      positions[b + 1],
+      positions[b + 2],
+      positions[b + 3],
+      positions[b + 4],
+      positions[b + 5],
+      positions[b + 6],
+      positions[b + 7],
+      positions[b + 8]
+    );
+  }
+  return signedVolumeMm3;
+}
+
 function computeMeshVolumeCm3(signedVolumeMm3, dimensions) {
   const absVolumeCm3 = Math.abs(signedVolumeMm3) / 1000;
   if (absVolumeCm3 > 0.5 && absVolumeCm3 < 25000) {
@@ -486,13 +514,7 @@ function parseBinaryStl(buffer) {
     positions[outIdx++] = y3;
     positions[outIdx++] = z3;
 
-    const v321 = x3 * y2 * z1;
-    const v231 = x2 * y3 * z1;
-    const v312 = x3 * y1 * z2;
-    const v132 = x1 * y3 * z2;
-    const v213 = x2 * y1 * z3;
-    const v123 = x1 * y2 * z3;
-    signedVolumeMm3 += (1.0 / 6.0) * (-v321 + v231 + v312 - v132 - v213 + v123);
+    signedVolumeMm3 += computeSignedTriangleVolumeMm3(x1, y1, z1, x2, y2, z2, x3, y3, z3);
   }
 
   const trimmed = outIdx === positions.length ? positions : positions.subarray(0, outIdx);
@@ -542,14 +564,7 @@ function parseAsciiStl(text) {
     const y3 = coords[b + 7];
     const z3 = coords[b + 8];
     rawPositions.set([x1, y1, z1, x2, y2, z2, x3, y3, z3], b);
-
-    const v321 = x3 * y2 * z1;
-    const v231 = x2 * y3 * z1;
-    const v312 = x3 * y1 * z2;
-    const v132 = x1 * y3 * z2;
-    const v213 = x2 * y1 * z3;
-    const v123 = x1 * y2 * z3;
-    signedVolumeMm3 += (1.0 / 6.0) * (-v321 + v231 + v312 - v132 - v213 + v123);
+    signedVolumeMm3 += computeSignedTriangleVolumeMm3(x1, y1, z1, x2, y2, z2, x3, y3, z3);
   }
 
   const oriented = autoOrientMeshForPrint(rawPositions);
@@ -606,22 +621,13 @@ function parseAsciiObj(text) {
 
   if (vertices.length < 3) return null;
 
-  const rawPositions =
-    triVerts.length >= 9
-      ? new Float32Array(triVerts)
-      : buildBoxMeshPositions(40, 30, 25);
+  const hasTriangles = triVerts.length >= 9;
+  const rawPositions = hasTriangles
+    ? new Float32Array(triVerts)
+    : buildBoxMeshPositions(40, 30, 25);
   const oriented = autoOrientMeshForPrint(rawPositions);
-  const volumeCm3 = Math.max(
-    2,
-    Math.round(
-      ((oriented.dimensions.lengthMm *
-        oriented.dimensions.widthMm *
-        oriented.dimensions.heightMm *
-        0.42) /
-        1000) *
-        10
-    ) / 10
-  );
+  const signedVolumeMm3 = hasTriangles ? computeSignedPositionsVolumeMm3(rawPositions) : 0;
+  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
 
   return {
     parseMethod: `Wavefront OBJ`,
@@ -682,8 +688,151 @@ function decodeUtf8(buffer) {
   return out;
 }
 
+const THREE_MF_UNIT_MM = {
+  millimeter: 1,
+  centimeter: 10,
+  meter: 1000,
+  inch: 25.4,
+  foot: 304.8,
+  micron: 0.001,
+};
+
+function findZipEndOfCentralDirectory(bytes) {
+  const minOffset = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOffset; i -= 1) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4b &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findZipModelEntry(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const eocdOffset = findZipEndOfCentralDirectory(bytes);
+  if (eocdOffset < 0) return null;
+
+  const view = new DataView(buffer);
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  let cursor = view.getUint32(eocdOffset + 16, true);
+  let fallbackModel = null;
+
+  for (let i = 0; i < entryCount && cursor + 46 <= bytes.length; i += 1) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) break;
+    const method = view.getUint16(cursor + 10, true);
+    const compSize = view.getUint32(cursor + 20, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+    const nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLen);
+    const fileName = decodeUtf8(nameBytes).toLowerCase();
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (fileName === '3d/3dmodel.model') {
+      return { method, compSize, localHeaderOffset };
+    }
+    if (!fallbackModel && fileName.endsWith('.model')) {
+      fallbackModel = { method, compSize, localHeaderOffset };
+    }
+  }
+  return fallbackModel;
+}
+
+async function extractZipEntryBytes(buffer, entry) {
+  if (!entry) return null;
+  const view = new DataView(buffer);
+  const off = entry.localHeaderOffset;
+  if (off + 30 > buffer.byteLength || view.getUint32(off, true) !== 0x04034b50) {
+    return null;
+  }
+  const nameLen = view.getUint16(off + 26, true);
+  const extraLen = view.getUint16(off + 28, true);
+  const dataStart = off + 30 + nameLen + extraLen;
+  if (dataStart + entry.compSize > buffer.byteLength) return null;
+
+  const slice = new Uint8Array(buffer, dataStart, entry.compSize);
+  if (entry.method === 0) return slice;
+  if (entry.method !== 8 || typeof DecompressionStream === 'undefined') return null;
+
+  const ds = new DecompressionStream('deflate-raw');
+  const stream = new Blob([slice]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function append3mfMeshTriangles(meshEl, scaleMm, triCoords) {
+  const vertexEls = meshEl.getElementsByTagName('vertex');
+  const vertices = [];
+  for (const vEl of vertexEls) {
+    const x = Number.parseFloat(vEl.getAttribute('x'));
+    const y = Number.parseFloat(vEl.getAttribute('y'));
+    const z = Number.parseFloat(vEl.getAttribute('z'));
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      vertices.push([x * scaleMm, y * scaleMm, z * scaleMm]);
+    }
+  }
+  if (vertices.length < 3) return;
+
+  const triEls = meshEl.getElementsByTagName('triangle');
+  for (const tEl of triEls) {
+    const v1 = Number.parseInt(tEl.getAttribute('v1'), 10);
+    const v2 = Number.parseInt(tEl.getAttribute('v2'), 10);
+    const v3 = Number.parseInt(tEl.getAttribute('v3'), 10);
+    const a = vertices[v1];
+    const b = vertices[v2];
+    const c = vertices[v3];
+    if (a && b && c) {
+      triCoords.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    }
+  }
+}
+
+function parse3mfModelXml(xmlText) {
+  if (typeof DOMParser === 'undefined') return null;
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  const modelEl = doc.getElementsByTagName('model')[0];
+  const unitName = String(modelEl?.getAttribute('unit') || 'millimeter').toLowerCase();
+  const scaleMm = THREE_MF_UNIT_MM[unitName] || 1;
+  const meshEls = doc.getElementsByTagName('mesh');
+  const triCoords = [];
+
+  for (const meshEl of meshEls) {
+    append3mfMeshTriangles(meshEl, scaleMm, triCoords);
+  }
+
+  if (triCoords.length < 9) return null;
+  const rawPositions = new Float32Array(triCoords);
+  const oriented = autoOrientMeshForPrint(rawPositions);
+  const signedVolumeMm3 = computeSignedPositionsVolumeMm3(rawPositions);
+  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
+
+  return {
+    parseMethod: '3MF Mesh',
+    volumeCm3,
+    dimensions: oriented.dimensions,
+    meshPositions: oriented.positions,
+    rawCadPositions: rawPositions,
+    orientationSummary: oriented.orientationSummary,
+  };
+}
+
+async function tryParse3mfFile(buffer) {
+  const entry = findZipModelEntry(buffer);
+  const modelBytes = await extractZipEntryBytes(buffer, entry);
+  if (!modelBytes) return null;
+  return parse3mfModelXml(decodeUtf8(modelBytes));
+}
+
 async function tryParseMeshFromFile(file, ext) {
   const buffer = await readFileAsArrayBuffer(file);
+  if (ext === '3mf') {
+    return tryParse3mfFile(buffer);
+  }
   if (ext === 'stl') {
     const binaryResult = parseBinaryStl(buffer);
     if (binaryResult) return binaryResult;
@@ -702,7 +851,7 @@ export async function parse3DModelFile(file) {
   const ext = (file?.name?.split('.').pop() || '').toLowerCase();
 
   try {
-    if (file && (ext === 'stl' || ext === 'obj')) {
+    if (file && ALLOWED_MODEL_EXTENSIONS.includes(ext)) {
       const parsed = await tryParseMeshFromFile(file, ext);
       if (parsed) {
         return {
@@ -818,4 +967,411 @@ export function calculateQuotePricing({
     unitPrice,
     totalPrice,
   };
+}
+
+export const ENDER3_V3_SE_SPEC = {
+  model: 'Creality Ender-3 V3 SE',
+  bedXMm: 220,
+  bedYMm: 220,
+  bedZMm: 250,
+  bedClearanceMarginMm: 8,
+  partSpacingMm: 6,
+  maxQuantity: 200,
+  maxBuildPlates: 50,
+};
+
+/**
+ * Resolves the live hourly machine rate for a material from Firestore config/pricing.
+ */
+export function resolveLiveHourlyRate(pricingConfig, materialId) {
+  const byMaterial = pricingConfig?.machineHourlyRateByMaterialInr;
+  if (byMaterial && typeof byMaterial === 'object') {
+    const explicitVal = byMaterial[materialId];
+    if (typeof explicitVal === 'number' && Number.isFinite(explicitVal) && explicitVal >= 0) {
+      return explicitVal;
+    }
+    const hasExplicitKey = Object.hasOwn(byMaterial, materialId);
+    const hasAnyConfigured = Object.values(byMaterial).some(
+      (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0
+    );
+    if (hasAnyConfigured && hasExplicitKey) {
+      return null;
+    }
+  }
+  const scalar = pricingConfig?.machineHourlyRateInr;
+  return typeof scalar === 'number' && Number.isFinite(scalar) && scalar >= 0 ? scalar : null;
+}
+
+export function normalizeOtherCharges(pricingConfig) {
+  const raw = Array.isArray(pricingConfig?.otherCharges) ? pricingConfig.otherCharges : [];
+  const out = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || entry.active === false) continue;
+    const title = String(entry.title || '').trim();
+    const amount = entry.amountInr;
+    if (!title || typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
+      continue;
+    }
+    out.push({
+      id: String(entry.id || title),
+      title,
+      amountInr: Math.round(amount * 100) / 100,
+    });
+  }
+  return out;
+}
+
+export function formatDurationHms(totalSeconds) {
+  const secs = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  const hours = Math.floor(secs / 3600);
+  const minutes = Math.floor((secs % 3600) / 60);
+  const rem = secs % 60;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${rem}s`;
+  return `${rem}s`;
+}
+
+export function computeBrowserPlateLayout({ lengthMm, widthMm, heightMm, quantity = 1 }) {
+  const qty = Math.min(ENDER3_V3_SE_SPEC.maxQuantity, Math.max(1, Math.floor(Number(quantity) || 1)));
+  const usableX = ENDER3_V3_SE_SPEC.bedXMm - ENDER3_V3_SE_SPEC.bedClearanceMarginMm * 2;
+  const usableY = ENDER3_V3_SE_SPEC.bedYMm - ENDER3_V3_SE_SPEC.bedClearanceMarginMm * 2;
+  const spacing = ENDER3_V3_SE_SPEC.partSpacingMm;
+
+  if (lengthMm <= 0 || widthMm <= 0 || heightMm <= 0) {
+    return {
+      printable: false,
+      requiredPlates: 0,
+      partsPerPlate: 0,
+      issues: ['Model geometry has zero or invalid bounding dimensions.'],
+    };
+  }
+  if (heightMm > ENDER3_V3_SE_SPEC.bedZMm) {
+    return {
+      printable: false,
+      requiredPlates: 0,
+      partsPerPlate: 0,
+      issues: [
+        `Height ${heightMm} mm exceeds Creality Ender-3 V3 SE Z-limit (${ENDER3_V3_SE_SPEC.bedZMm} mm). Scale down to print.`,
+      ],
+    };
+  }
+
+  const fitCount = (fx, fy) => {
+    const cols = Math.floor((usableX + spacing) / (fx + spacing));
+    const rows = Math.floor((usableY + spacing) / (fy + spacing));
+    return Math.max(0, cols) * Math.max(0, rows);
+  };
+
+  const partsPerPlate = Math.max(fitCount(lengthMm, widthMm), fitCount(widthMm, lengthMm));
+  if (partsPerPlate < 1) {
+    return {
+      printable: false,
+      requiredPlates: 0,
+      partsPerPlate: 0,
+      issues: [
+        `Footprint ${lengthMm} × ${widthMm} mm exceeds safe printable bed (${usableX} × ${usableY} mm). Scale down or split model.`,
+      ],
+    };
+  }
+
+  const requiredPlates = Math.ceil(qty / partsPerPlate);
+  if (requiredPlates > ENDER3_V3_SE_SPEC.maxBuildPlates) {
+    return {
+      printable: false,
+      requiredPlates,
+      partsPerPlate,
+      issues: [`Quantity ${qty} requires ${requiredPlates} build plates (max ${ENDER3_V3_SE_SPEC.maxBuildPlates}).`],
+    };
+  }
+
+  return {
+    printable: true,
+    requiredPlates,
+    partsPerPlate,
+    issues: [],
+  };
+}
+
+/**
+ * Computes exact customer INR pricing from live Firestore config/pricing parameters.
+ */
+export function calculateLiveFirestorePricing({
+  materialId,
+  totalFilamentGrams,
+  estimatedPrintTimeSeconds,
+  quantity = 1,
+  pricingConfig,
+}) {
+  if (!pricingConfig) {
+    return {
+      pricingAvailable: false,
+      unavailableReason: 'Live Firestore pricing is loading or not configured in config/pricing.',
+      materialCost: null,
+      machineCost: null,
+      otherCharges: [],
+      otherChargesTotal: 0,
+      unitPrice: null,
+      totalPrice: null,
+    };
+  }
+
+  const matRates = pricingConfig.materialCostPerGramInr || {};
+  const matCostPerGram = matRates[materialId];
+  const machineHourlyRate = resolveLiveHourlyRate(pricingConfig, materialId);
+
+  if (typeof matCostPerGram !== 'number' || !Number.isFinite(matCostPerGram) || matCostPerGram < 0) {
+    return {
+      pricingAvailable: false,
+      unavailableReason: `Material rate for ${materialId} is not configured in Admin Pricing.`,
+      materialCost: null,
+      machineCost: null,
+      otherCharges: [],
+      otherChargesTotal: 0,
+      unitPrice: null,
+      totalPrice: null,
+    };
+  }
+
+  if (machineHourlyRate === null) {
+    return {
+      pricingAvailable: false,
+      unavailableReason: `Machine hourly rate for ${materialId} is not configured in Admin Pricing.`,
+      materialCost: null,
+      machineCost: null,
+      otherCharges: [],
+      otherChargesTotal: 0,
+      unitPrice: null,
+      totalPrice: null,
+    };
+  }
+
+  const qty = Math.max(1, Math.floor(Number(quantity) || 1));
+  const grams = Math.max(0, Number(totalFilamentGrams) || 0);
+  const secs = Math.max(0, Number(estimatedPrintTimeSeconds) || 0);
+
+  const materialCost = Math.round(grams * matCostPerGram);
+  const machineCost = Math.round((secs / 3600) * machineHourlyRate);
+  const otherCharges = normalizeOtherCharges(pricingConfig);
+  const otherChargesTotal = Math.round(
+    otherCharges.reduce((sum, entry) => sum + entry.amountInr, 0)
+  );
+  const totalPrice = materialCost + machineCost + otherChargesTotal;
+  const unitPrice = qty === 1 ? totalPrice : Math.round(totalPrice / qty);
+
+  return {
+    pricingAvailable: true,
+    unavailableReason: '',
+    currency: pricingConfig.currency || 'INR',
+    materialRatePerGramInr: matCostPerGram,
+    materialCostPerGramInr: matCostPerGram,
+    machineHourlyRateInr: machineHourlyRate,
+    materialCost,
+    machineCost,
+    otherCharges,
+    otherChargesTotal,
+    otherChargesBreakdown: otherCharges,
+    unitPrice,
+    totalPrice,
+    pricingSource: 'firestore/config/pricing',
+  };
+}
+
+/**
+ * Computes complete client-side analysis & quotation compatible with Quote.js and CartContext.js.
+ */
+export function buildBrowserSliceResult({
+  parsed,
+  materialId = 'PLA',
+  materials = [],
+  layerHeight = '0.2',
+  infill = 20,
+  scalePercent = 100,
+  unitMultiplier = 1,
+  wallLoops = 2,
+  supportsMode = 'auto',
+  orientationPreset = 'recommended',
+  quantity = 1,
+  pricingConfig = null,
+  existingUploadId = '',
+}) {
+  const matObj =
+    materials.find((m) => m.id === materialId) || getMaterialById(materialId);
+  const density = Number(matObj?.densityGcm3 || 1.24);
+  const layerNum = Number.parseFloat(layerHeight) || 0.2;
+  const layerSpec =
+    LAYER_HEIGHTS.find((l) => l.value === String(layerHeight)) ||
+    LAYER_HEIGHTS.find((l) => Number.parseFloat(l.value) === layerNum) ||
+    LAYER_HEIGHTS[1];
+
+  const clampedScale = Math.min(500, Math.max(10, Number(scalePercent) || 100));
+  const unitMul = Number(unitMultiplier) || 1;
+  const linearScale = (clampedScale / 100) * unitMul;
+  const volumeScale = Math.pow(linearScale, 3);
+  const clampedInfill = Math.min(100, Math.max(10, Number(infill) || 20));
+  const clampedWalls = Math.min(6, Math.max(2, Number(wallLoops) || 2));
+  const qty = Math.min(ENDER3_V3_SE_SPEC.maxQuantity, Math.max(1, Math.floor(Number(quantity) || 1)));
+  const supportsEnabled = supportsMode !== 'disabled';
+
+  const baseDims = parsed?.dimensions || { lengthMm: 40, widthMm: 30, heightMm: 25 };
+  const scaledLenMm = Math.max(0.5, Math.round(baseDims.lengthMm * linearScale * 10) / 10);
+  const scaledWidMm = Math.max(0.5, Math.round(baseDims.widthMm * linearScale * 10) / 10);
+  const scaledHgtMm = Math.max(0.5, Math.round(baseDims.heightMm * linearScale * 10) / 10);
+  const scaledVolumeCm3 = Math.max(0.1, Number(parsed?.volumeCm3 || 10) * volumeScale);
+
+  const wallShellBonus = (clampedWalls - 2) * 0.04;
+  const baseShellRatio = 0.3;
+  const effectiveFillRatio = Math.min(
+    1,
+    baseShellRatio +
+      wallShellBonus +
+      (1 - baseShellRatio - wallShellBonus) * (clampedInfill / 100)
+  );
+
+  const perUnitFilamentGrams =
+    Math.round(Math.max(0.5, scaledVolumeCm3 * density * effectiveFillRatio) * 10) / 10;
+  const totalFilamentGrams = Math.round(perUnitFilamentGrams * qty * 10) / 10;
+  const supportWeightGrams = supportsEnabled
+    ? Math.round(totalFilamentGrams * 0.08 * 10) / 10
+    : 0;
+  const filamentLengthMeters = Math.round((totalFilamentGrams / 2.98) * 100) / 100;
+
+  const layout = computeBrowserPlateLayout({
+    lengthMm: scaledLenMm,
+    widthMm: scaledWidMm,
+    heightMm: scaledHgtMm,
+    quantity: qty,
+  });
+
+  const baseMinutesPerCm3 = 2.1;
+  const supportTimeFactor = supportsEnabled ? 1.12 : 1.0;
+  const perUnitSeconds = Math.max(
+    300,
+    Math.round(
+      scaledVolumeCm3 *
+        baseMinutesPerCm3 *
+        (0.55 + 0.45 * effectiveFillRatio) *
+        layerSpec.timeMultiplier *
+        supportTimeFactor *
+        60
+    )
+  );
+  const plateSwapSeconds = Math.max(0, (layout.requiredPlates || 1) - 1) * 180;
+  const estimatedPrintTimeSeconds = perUnitSeconds * qty + plateSwapSeconds;
+  const totalLayerCount = Math.max(1, Math.round(scaledHgtMm / Math.max(0.08, layerNum)));
+
+  const pricing = calculateLiveFirestorePricing({
+    materialId,
+    totalFilamentGrams,
+    estimatedPrintTimeSeconds,
+    quantity: qty,
+    pricingConfig,
+  });
+
+  const uploadId = existingUploadId || generateUniqueId('client-upload');
+  const jobId = generateUniqueId('client-job');
+  const selectedOrient = {
+    preset: orientationPreset || 'recommended',
+    label: 'Recommended Flat Base',
+    dimensions: {
+      xMm: scaledLenMm,
+      yMm: scaledWidMm,
+      zMm: scaledHgtMm,
+    },
+    eulerDeg: [0, 0, 0],
+    rotationMatrix: [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ],
+    reasonSummary:
+      parsed?.orientationSummary || 'Auto-oriented flat on print bed for bed adhesion',
+    printable: layout.printable,
+    fitsBuildVolume: layout.printable,
+    issues: layout.issues,
+  };
+
+  const analysis = {
+    uploadId,
+    originalFileFormat: parsed?.fileExtension || 'stl',
+    parseMethod: parsed?.parseMethod || 'Browser Mesh Parser',
+    volumeCm3: Math.round(scaledVolumeCm3 * 10) / 10,
+    originalDimensions: {
+      xMm: Math.round(baseDims.lengthMm * unitMul * 10) / 10,
+      yMm: Math.round(baseDims.widthMm * unitMul * 10) / 10,
+      zMm: Math.round(baseDims.heightMm * unitMul * 10) / 10,
+    },
+    unitInference: {
+      needsConfirmation: false,
+      likelyUnit: unitMul === 25.4 ? 'inch' : 'mm',
+      confidence: 'high',
+    },
+    orientation: {
+      selectedPreset: selectedOrient.preset,
+      selected: selectedOrient,
+      presets: [selectedOrient],
+    },
+  };
+
+  const quotationToken =
+    layout.printable && pricing.pricingAvailable
+      ? {
+          mode: 'client',
+          source: 'firestore/config/pricing',
+          issuedAtMs: Date.now(),
+        }
+      : null;
+
+  const sliceResult = {
+    uploadId,
+    jobId,
+    printable: layout.printable,
+    originalFileFormat: parsed?.fileExtension || 'stl',
+    printer: {
+      name: ENDER3_V3_SE_SPEC.model,
+      bedXMm: ENDER3_V3_SE_SPEC.bedXMm,
+      bedYMm: ENDER3_V3_SE_SPEC.bedYMm,
+      bedZMm: ENDER3_V3_SE_SPEC.bedZMm,
+    },
+    geometry: {
+      volumeCm3: analysis.volumeCm3,
+      originalDimensions: analysis.originalDimensions,
+      parseMethod: analysis.parseMethod,
+    },
+    appliedConfig: {
+      supportsEnabled,
+    },
+    orientation: analysis.orientation,
+    slicing: {
+      estimatedPrintTimeSeconds,
+      estimatedPrintTimeLabel: formatDurationHms(estimatedPrintTimeSeconds),
+      totalFilamentGrams,
+      perUnitFilamentGrams,
+      supportWeightGrams,
+      filamentLengthMeters,
+      totalLayerCount,
+      requiredPlates: layout.requiredPlates,
+      partsPerPlate: layout.partsPerPlate,
+      gcodeRelativePath: '',
+      gcodeSha256: '',
+      profileVersions: {
+        mode: 'browser-estimate',
+        printer: ENDER3_V3_SE_SPEC.model,
+      },
+    },
+    pricing,
+    safety: {
+      canPrint: layout.printable,
+      requiresManualReview: !layout.printable,
+      fatalBlockers: layout.printable
+        ? []
+        : layout.issues.map((detail, idx) => ({
+            code: `BUILD_VOLUME_${idx + 1}`,
+            title: 'Build Volume Exceeded',
+            detail,
+          })),
+    },
+    quotationToken,
+  };
+
+  return { analysis, sliceResult };
 }
