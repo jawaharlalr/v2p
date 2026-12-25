@@ -90,7 +90,11 @@ function recomputeClientBatchItem(item, clampedQty, { materials, pricingConfig }
   const parsed = hasBase
     ? {
         volumeCm3: cfg.baseVolumeCm3,
+        surfaceAreaCm2: Number(cfg.baseSurfaceAreaCm2 || 0),
+        overhangAreaCm2: Number(cfg.baseOverhangAreaCm2 || 0),
+        overhangVolumeCm3: Number(cfg.baseOverhangVolumeCm3 || 0),
         dimensions: cfg.baseDimensions,
+        exactDimensions: cfg.baseDimensions,
         fileExtension: item.fileFormat || 'stl',
         parseMethod: item.parseMethod || 'Browser Mesh Parser',
       }

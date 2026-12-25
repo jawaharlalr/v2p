@@ -344,7 +344,83 @@ function scoreOrientationCandidate(sampleTris, mat) {
   );
 }
 
-function transformAndCenterPositions(rawPositions, bestMat) {
+function computeSignedTriangleVolumeMm3(x1, y1, z1, x2, y2, z2, x3, y3, z3) {
+  const v321 = x3 * y2 * z1;
+  const v231 = x2 * y3 * z1;
+  const v312 = x3 * y1 * z2;
+  const v132 = x1 * y3 * z2;
+  const v213 = x2 * y1 * z3;
+  const v123 = x1 * y2 * z3;
+  return (1.0 / 6.0) * (-v321 + v231 + v312 - v132 - v213 + v123);
+}
+
+function computeSignedPositionsVolumeMm3(positions) {
+  let signedVolumeMm3 = 0;
+  for (let b = 0; b + 8 < positions.length; b += 9) {
+    signedVolumeMm3 += computeSignedTriangleVolumeMm3(
+      positions[b],
+      positions[b + 1],
+      positions[b + 2],
+      positions[b + 3],
+      positions[b + 4],
+      positions[b + 5],
+      positions[b + 6],
+      positions[b + 7],
+      positions[b + 8]
+    );
+  }
+  return signedVolumeMm3;
+}
+
+function computeOrientedMeshMetrics(positions, spanY, normalSign) {
+  const bedTol = Math.max(0.35, spanY * 0.035);
+  let totalAreaMm2 = 0;
+  let overhangAreaMm2 = 0;
+  let overhangVolMm3 = 0;
+
+  for (let b = 0; b + 8 < positions.length; b += 9) {
+    const x1 = positions[b];
+    const y1 = positions[b + 1];
+    const z1 = positions[b + 2];
+    const x2 = positions[b + 3];
+    const y2 = positions[b + 4];
+    const z2 = positions[b + 5];
+    const x3 = positions[b + 6];
+    const y3 = positions[b + 7];
+    const z3 = positions[b + 8];
+
+    const ux = x2 - x1;
+    const uy = y2 - y1;
+    const uz = z2 - z1;
+    const vx = x3 - x1;
+    const vy = y3 - y1;
+    const vz = z3 - z1;
+
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const dbl = Math.hypot(nx, ny, nz);
+    if (dbl < 1e-6) continue;
+
+    const area = dbl * 0.5;
+    totalAreaMm2 += area;
+
+    const uny = (ny / dbl) * normalSign;
+    const avgY = (y1 + y2 + y3) / 3;
+    if (uny < -0.71 && avgY > bedTol) {
+      overhangAreaMm2 += area;
+      overhangVolMm3 += area * (-uny) * avgY;
+    }
+  }
+
+  return {
+    surfaceAreaCm2: Math.round((totalAreaMm2 / 100) * 100) / 100,
+    overhangAreaCm2: Math.round((overhangAreaMm2 / 100) * 100) / 100,
+    overhangVolumeCm3: Math.round((overhangVolMm3 / 1000) * 100) / 100,
+  };
+}
+
+function transformAndCenterPositions(rawPositions, bestMat, normalSign = 1) {
   const rotatedPositions = new Float32Array(rawPositions.length);
   let fMinX = Infinity;
   let fMinY = Infinity;
@@ -379,13 +455,24 @@ function transformAndCenterPositions(rawPositions, bestMat) {
     rotatedPositions[i + 2] -= cz;
   }
 
+  const spanX = Math.max(0.2, fMaxX - fMinX);
+  const spanY = Math.max(0.2, fMaxY - fMinY);
+  const spanZ = Math.max(0.2, fMaxZ - fMinZ);
+  const metrics = computeOrientedMeshMetrics(rotatedPositions, spanY, normalSign);
+
   return {
     positions: rotatedPositions,
     dimensions: {
-      lengthMm: Math.max(1, Math.round(fMaxX - fMinX)),
-      widthMm: Math.max(1, Math.round(fMaxZ - fMinZ)),
-      heightMm: Math.max(1, Math.round(fMaxY - fMinY)),
+      lengthMm: Math.max(1, Math.round(spanX)),
+      widthMm: Math.max(1, Math.round(spanZ)),
+      heightMm: Math.max(1, Math.round(spanY)),
     },
+    exactDimensions: {
+      lengthMm: Math.round(spanX * 100) / 100,
+      widthMm: Math.round(spanZ * 100) / 100,
+      heightMm: Math.round(spanY * 100) / 100,
+    },
+    ...metrics,
   };
 }
 
@@ -393,12 +480,16 @@ function transformAndCenterPositions(rawPositions, bestMat) {
  * Auto-orients raw CAD mesh positions onto the horizontal print bed (Y-up, seated at Y = 0)
  * by maximizing flat bed contact area, minimizing unsupported overhangs, and favoring low, broad layer strength.
  */
-export function autoOrientMeshForPrint(rawPositions) {
+export function autoOrientMeshForPrint(rawPositions, signedVolumeMm3 = 0) {
   const triCount = Math.floor((rawPositions?.length || 0) / 9);
   if (triCount === 0) {
     return {
       positions: buildBoxMeshPositions(40, 30, 25),
       dimensions: { lengthMm: 40, widthMm: 30, heightMm: 25 },
+      exactDimensions: { lengthMm: 40, widthMm: 30, heightMm: 25 },
+      surfaceAreaCm2: 59,
+      overhangAreaCm2: 0,
+      overhangVolumeCm3: 0,
       orientationSummary: 'Seated flat on build plate',
     };
   }
@@ -418,52 +509,45 @@ export function autoOrientMeshForPrint(rawPositions) {
     }
   }
 
-  const { positions, dimensions } = transformAndCenterPositions(rawPositions, bestMat);
+  const normalSign = signedVolumeMm3 < -1e-4 ? -1 : 1;
+  const oriented = transformAndCenterPositions(rawPositions, bestMat, normalSign);
 
   return {
-    positions,
-    dimensions,
+    ...oriented,
     orientationSummary:
       'Auto-oriented flat on print bed for bed adhesion, minimal overhangs, and layer strength',
   };
 }
 
-function computeSignedTriangleVolumeMm3(x1, y1, z1, x2, y2, z2, x3, y3, z3) {
-  const v321 = x3 * y2 * z1;
-  const v231 = x2 * y3 * z1;
-  const v312 = x3 * y1 * z2;
-  const v132 = x1 * y3 * z2;
-  const v213 = x2 * y1 * z3;
-  const v123 = x1 * y2 * z3;
-  return (1.0 / 6.0) * (-v321 + v231 + v312 - v132 - v213 + v123);
-}
-
-function computeSignedPositionsVolumeMm3(positions) {
-  let signedVolumeMm3 = 0;
-  for (let b = 0; b + 8 < positions.length; b += 9) {
-    signedVolumeMm3 += computeSignedTriangleVolumeMm3(
-      positions[b],
-      positions[b + 1],
-      positions[b + 2],
-      positions[b + 3],
-      positions[b + 4],
-      positions[b + 5],
-      positions[b + 6],
-      positions[b + 7],
-      positions[b + 8]
-    );
-  }
-  return signedVolumeMm3;
-}
-
 function computeMeshVolumeCm3(signedVolumeMm3, dimensions) {
   const absVolumeCm3 = Math.abs(signedVolumeMm3) / 1000;
-  if (absVolumeCm3 > 0.5 && absVolumeCm3 < 25000) {
-    return Math.round(absVolumeCm3 * 10) / 10;
+  if (absVolumeCm3 > 0.02 && absVolumeCm3 < 25000) {
+    return Math.round(absVolumeCm3 * 100) / 100;
   }
   const fallbackBoxCm3 =
     (dimensions.lengthMm * dimensions.widthMm * dimensions.heightMm * 0.42) / 1000;
-  return Math.max(2, Math.round(fallbackBoxCm3 * 10) / 10);
+  return Math.max(0.2, Math.round(fallbackBoxCm3 * 100) / 100);
+}
+
+function buildParsedMeshPayload(rawPositions, signedVolumeMm3, parseMethod) {
+  const oriented = autoOrientMeshForPrint(rawPositions, signedVolumeMm3);
+  const volumeCm3 = computeMeshVolumeCm3(
+    signedVolumeMm3,
+    oriented.exactDimensions || oriented.dimensions
+  );
+
+  return {
+    parseMethod,
+    volumeCm3,
+    surfaceAreaCm2: oriented.surfaceAreaCm2,
+    overhangAreaCm2: oriented.overhangAreaCm2,
+    overhangVolumeCm3: oriented.overhangVolumeCm3,
+    dimensions: oriented.dimensions,
+    exactDimensions: oriented.exactDimensions,
+    meshPositions: oriented.positions,
+    rawCadPositions: rawPositions,
+    orientationSummary: oriented.orientationSummary,
+  };
 }
 
 function parseBinaryStl(buffer) {
@@ -520,17 +604,7 @@ function parseBinaryStl(buffer) {
   const trimmed = outIdx === positions.length ? positions : positions.subarray(0, outIdx);
   if (trimmed.length < 9) return null;
 
-  const oriented = autoOrientMeshForPrint(trimmed);
-  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
-
-  return {
-    parseMethod: `Binary STL`,
-    volumeCm3,
-    dimensions: oriented.dimensions,
-    meshPositions: oriented.positions,
-    rawCadPositions: trimmed,
-    orientationSummary: oriented.orientationSummary,
-  };
+  return buildParsedMeshPayload(trimmed, signedVolumeMm3, 'Binary STL');
 }
 
 function parseAsciiStl(text) {
@@ -567,17 +641,7 @@ function parseAsciiStl(text) {
     signedVolumeMm3 += computeSignedTriangleVolumeMm3(x1, y1, z1, x2, y2, z2, x3, y3, z3);
   }
 
-  const oriented = autoOrientMeshForPrint(rawPositions);
-  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
-
-  return {
-    parseMethod: `ASCII STL`,
-    volumeCm3,
-    dimensions: oriented.dimensions,
-    meshPositions: oriented.positions,
-    rawCadPositions: rawPositions,
-    orientationSummary: oriented.orientationSummary,
-  };
+  return buildParsedMeshPayload(rawPositions, signedVolumeMm3, 'ASCII STL');
 }
 
 function parseObjFace(line, vertices, triVerts) {
@@ -625,18 +689,9 @@ function parseAsciiObj(text) {
   const rawPositions = hasTriangles
     ? new Float32Array(triVerts)
     : buildBoxMeshPositions(40, 30, 25);
-  const oriented = autoOrientMeshForPrint(rawPositions);
   const signedVolumeMm3 = hasTriangles ? computeSignedPositionsVolumeMm3(rawPositions) : 0;
-  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
 
-  return {
-    parseMethod: `Wavefront OBJ`,
-    volumeCm3,
-    dimensions: oriented.dimensions,
-    meshPositions: oriented.positions,
-    rawCadPositions: rawPositions,
-    orientationSummary: oriented.orientationSummary,
-  };
+  return buildParsedMeshPayload(rawPositions, signedVolumeMm3, 'Wavefront OBJ');
 }
 
 export function estimateModelFromFile(file) {
@@ -712,15 +767,15 @@ function findZipEndOfCentralDirectory(bytes) {
   return -1;
 }
 
-function findZipModelEntry(buffer) {
+function listZipModelEntries(buffer) {
   const bytes = new Uint8Array(buffer);
   const eocdOffset = findZipEndOfCentralDirectory(bytes);
-  if (eocdOffset < 0) return null;
+  if (eocdOffset < 0) return [];
 
   const view = new DataView(buffer);
   const entryCount = view.getUint16(eocdOffset + 10, true);
   let cursor = view.getUint32(eocdOffset + 16, true);
-  let fallbackModel = null;
+  const entries = [];
 
   for (let i = 0; i < entryCount && cursor + 46 <= bytes.length; i += 1) {
     if (view.getUint32(cursor, true) !== 0x02014b50) break;
@@ -731,17 +786,20 @@ function findZipModelEntry(buffer) {
     const commentLen = view.getUint16(cursor + 32, true);
     const localHeaderOffset = view.getUint32(cursor + 42, true);
     const nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLen);
-    const fileName = decodeUtf8(nameBytes).toLowerCase();
+    const normalizedPath = decodeUtf8(nameBytes).replace(/^\/+/, '').toLowerCase();
     cursor += 46 + nameLen + extraLen + commentLen;
 
-    if (fileName === '3d/3dmodel.model') {
-      return { method, compSize, localHeaderOffset };
-    }
-    if (!fallbackModel && fileName.endsWith('.model')) {
-      fallbackModel = { method, compSize, localHeaderOffset };
+    if (normalizedPath.endsWith('.model')) {
+      entries.push({ path: normalizedPath, method, compSize, localHeaderOffset });
     }
   }
-  return fallbackModel;
+
+  entries.sort((a, b) => {
+    const aRoot = a.path === '3d/3dmodel.model' ? 0 : 1;
+    const bRoot = b.path === '3d/3dmodel.model' ? 0 : 1;
+    return aRoot - bRoot || a.path.length - b.path.length;
+  });
+  return entries;
 }
 
 async function extractZipEntryBytes(buffer, entry) {
@@ -765,67 +823,229 @@ async function extractZipEntryBytes(buffer, entry) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-function append3mfMeshTriangles(meshEl, scaleMm, triCoords) {
-  const vertexEls = meshEl.getElementsByTagName('vertex');
-  const vertices = [];
-  for (const vEl of vertexEls) {
-    const x = Number.parseFloat(vEl.getAttribute('x'));
-    const y = Number.parseFloat(vEl.getAttribute('y'));
-    const z = Number.parseFloat(vEl.getAttribute('z'));
-    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-      vertices.push([x * scaleMm, y * scaleMm, z * scaleMm]);
+function get3mfLocalName(el) {
+  return String(el?.localName || el?.tagName || '').split(':').pop().toLowerCase();
+}
+
+function get3mfAttr(el, targetLocal) {
+  if (!el?.attributes) return null;
+  for (const attr of el.attributes) {
+    const name = String(attr.localName || attr.name || '').split(':').pop().toLowerCase();
+    if (name === targetLocal) return attr.value;
+  }
+  return null;
+}
+
+function find3mfChildElements(parentEl, localName) {
+  const matches = [];
+  if (!parentEl?.children) return matches;
+  for (const child of parentEl.children) {
+    if (get3mfLocalName(child) === localName) {
+      matches.push(child);
     }
   }
-  if (vertices.length < 3) return;
+  return matches;
+}
 
-  const triEls = meshEl.getElementsByTagName('triangle');
-  for (const tEl of triEls) {
-    const v1 = Number.parseInt(tEl.getAttribute('v1'), 10);
-    const v2 = Number.parseInt(tEl.getAttribute('v2'), 10);
-    const v3 = Number.parseInt(tEl.getAttribute('v3'), 10);
-    const a = vertices[v1];
-    const b = vertices[v2];
-    const c = vertices[v3];
-    if (a && b && c) {
-      triCoords.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+function parse3mfTransform(rawAttr) {
+  const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+  if (!rawAttr) return identity;
+  const nums = rawAttr.trim().split(/\s+/).map(Number.parseFloat);
+  if (nums.length !== 12 || nums.some((n) => !Number.isFinite(n))) return identity;
+  return nums;
+}
+
+function compose3mfTransforms(childTf, parentTf) {
+  const out = new Array(12).fill(0);
+  for (let r = 0; r < 3; r += 1) {
+    for (let c = 0; c < 3; c += 1) {
+      out[r * 3 + c] =
+        childTf[r * 3] * parentTf[c] +
+        childTf[r * 3 + 1] * parentTf[3 + c] +
+        childTf[r * 3 + 2] * parentTf[6 + c];
+    }
+  }
+  for (let c = 0; c < 3; c += 1) {
+    out[9 + c] =
+      childTf[9] * parentTf[c] +
+      childTf[10] * parentTf[3 + c] +
+      childTf[11] * parentTf[6 + c] +
+      parentTf[9 + c];
+  }
+  return out;
+}
+
+function apply3mfTransformToTris(tris, m) {
+  const isIdentity =
+    m[0] === 1 &&
+    m[4] === 1 &&
+    m[8] === 1 &&
+    m[1] === 0 &&
+    m[2] === 0 &&
+    m[3] === 0 &&
+    m[5] === 0 &&
+    m[6] === 0 &&
+    m[7] === 0 &&
+    m[9] === 0 &&
+    m[10] === 0 &&
+    m[11] === 0;
+  if (isIdentity) return tris;
+
+  const out = new Float32Array(tris.length);
+  for (let i = 0; i < tris.length; i += 3) {
+    const x = tris[i];
+    const y = tris[i + 1];
+    const z = tris[i + 2];
+    out[i] = x * m[0] + y * m[3] + z * m[6] + m[9];
+    out[i + 1] = x * m[1] + y * m[4] + z * m[7] + m[10];
+    out[i + 2] = x * m[2] + y * m[5] + z * m[8] + m[11];
+  }
+  return out;
+}
+
+function extract3mfMeshFloat32(meshEl, scaleMm) {
+  const vertices = [];
+  for (const vertsGroup of find3mfChildElements(meshEl, 'vertices')) {
+    for (const vEl of find3mfChildElements(vertsGroup, 'vertex')) {
+      const x = Number.parseFloat(get3mfAttr(vEl, 'x'));
+      const y = Number.parseFloat(get3mfAttr(vEl, 'y'));
+      const z = Number.parseFloat(get3mfAttr(vEl, 'z'));
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        vertices.push([x * scaleMm, y * scaleMm, z * scaleMm]);
+      }
+    }
+  }
+  if (vertices.length < 3) return null;
+
+  const triCoords = [];
+  for (const trisGroup of find3mfChildElements(meshEl, 'triangles')) {
+    for (const tEl of find3mfChildElements(trisGroup, 'triangle')) {
+      const v1 = Number.parseInt(get3mfAttr(tEl, 'v1'), 10);
+      const v2 = Number.parseInt(get3mfAttr(tEl, 'v2'), 10);
+      const v3 = Number.parseInt(get3mfAttr(tEl, 'v3'), 10);
+      const a = vertices[v1];
+      const b = vertices[v2];
+      const c = vertices[v3];
+      if (a && b && c) {
+        triCoords.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      }
+    }
+  }
+  return triCoords.length >= 9 ? new Float32Array(triCoords) : null;
+}
+
+function index3mfModelDocument(entryPath, xmlText, objectsMap, rootBuilds) {
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  const modelEl = doc.documentElement;
+  if (!modelEl || get3mfLocalName(modelEl) !== 'model') return;
+
+  const unitName = String(get3mfAttr(modelEl, 'unit') || 'millimeter').toLowerCase();
+  const scaleMm = THREE_MF_UNIT_MM[unitName] || 1;
+
+  for (const resEl of find3mfChildElements(modelEl, 'resources')) {
+    for (const objEl of find3mfChildElements(resEl, 'object')) {
+      const oid = get3mfAttr(objEl, 'id');
+      if (!oid) continue;
+      const meshEl = find3mfChildElements(objEl, 'mesh')[0] || null;
+      const tris = meshEl ? extract3mfMeshFloat32(meshEl, scaleMm) : null;
+      const components = [];
+      for (const compGroup of find3mfChildElements(objEl, 'components')) {
+        for (const compEl of find3mfChildElements(compGroup, 'component')) {
+          const cid = get3mfAttr(compEl, 'objectid');
+          if (!cid) continue;
+          const cpath = get3mfAttr(compEl, 'path');
+          components.push({
+            cid,
+            cpath: cpath ? cpath.replace(/^\/+/, '').toLowerCase() : null,
+            tf: parse3mfTransform(get3mfAttr(compEl, 'transform')),
+          });
+        }
+      }
+      objectsMap.set(`${entryPath}#${oid}`, { tris, components });
+    }
+  }
+
+  for (const buildEl of find3mfChildElements(modelEl, 'build')) {
+    for (const itemEl of find3mfChildElements(buildEl, 'item')) {
+      const oid = get3mfAttr(itemEl, 'objectid');
+      if (!oid) continue;
+      const ipath = get3mfAttr(itemEl, 'path');
+      rootBuilds.push({
+        entryPath: ipath ? ipath.replace(/^\/+/, '').toLowerCase() : entryPath,
+        oid,
+        tf: parse3mfTransform(get3mfAttr(itemEl, 'transform')),
+      });
     }
   }
 }
 
-function parse3mfModelXml(xmlText) {
-  if (typeof DOMParser === 'undefined') return null;
-  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
-  const modelEl = doc.getElementsByTagName('model')[0];
-  const unitName = String(modelEl?.getAttribute('unit') || 'millimeter').toLowerCase();
-  const scaleMm = THREE_MF_UNIT_MM[unitName] || 1;
-  const meshEls = doc.getElementsByTagName('mesh');
-  const triCoords = [];
-
-  for (const meshEl of meshEls) {
-    append3mfMeshTriangles(meshEl, scaleMm, triCoords);
+function collect3mfObjectTriangles(entryPath, oid, tf, objectsMap, chunks, depth = 0) {
+  if (depth > 12) return;
+  const node = objectsMap.get(`${entryPath}#${oid}`);
+  if (!node) return;
+  if (node.tris) {
+    chunks.push(apply3mfTransformToTris(node.tris, tf));
   }
+  for (const comp of node.components) {
+    const targetPath = comp.cpath || entryPath;
+    collect3mfObjectTriangles(
+      targetPath,
+      comp.cid,
+      compose3mfTransforms(comp.tf, tf),
+      objectsMap,
+      chunks,
+      depth + 1
+    );
+  }
+}
 
-  if (triCoords.length < 9) return null;
-  const rawPositions = new Float32Array(triCoords);
-  const oriented = autoOrientMeshForPrint(rawPositions);
-  const signedVolumeMm3 = computeSignedPositionsVolumeMm3(rawPositions);
-  const volumeCm3 = computeMeshVolumeCm3(signedVolumeMm3, oriented.dimensions);
-
-  return {
-    parseMethod: '3MF Mesh',
-    volumeCm3,
-    dimensions: oriented.dimensions,
-    meshPositions: oriented.positions,
-    rawCadPositions: rawPositions,
-    orientationSummary: oriented.orientationSummary,
-  };
+function concatFloat32Chunks(chunks) {
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.length;
+  const combined = new Float32Array(totalLen);
+  let offset = 0;
+  for (const c of chunks) {
+    combined.set(c, offset);
+    offset += c.length;
+  }
+  return combined;
 }
 
 async function tryParse3mfFile(buffer) {
-  const entry = findZipModelEntry(buffer);
-  const modelBytes = await extractZipEntryBytes(buffer, entry);
-  if (!modelBytes) return null;
-  return parse3mfModelXml(decodeUtf8(modelBytes));
+  if (typeof DOMParser === 'undefined') return null;
+  const modelEntries = listZipModelEntries(buffer);
+  if (modelEntries.length === 0) return null;
+
+  const extractedDocs = await Promise.all(
+    modelEntries.map(async (entry) => ({
+      path: entry.path,
+      bytes: await extractZipEntryBytes(buffer, entry),
+    }))
+  );
+
+  const objectsMap = new Map();
+  const rootBuilds = [];
+  for (const docInfo of extractedDocs) {
+    if (!docInfo.bytes) continue;
+    index3mfModelDocument(docInfo.path, decodeUtf8(docInfo.bytes), objectsMap, rootBuilds);
+  }
+
+  const chunks = [];
+  for (const item of rootBuilds) {
+    collect3mfObjectTriangles(item.entryPath, item.oid, item.tf, objectsMap, chunks, 0);
+  }
+  if (chunks.length === 0) {
+    for (const node of objectsMap.values()) {
+      if (node.tris) chunks.push(node.tris);
+    }
+  }
+  if (chunks.length === 0) return null;
+
+  const rawPositions = concatFloat32Chunks(chunks);
+  if (rawPositions.length < 9) return null;
+  const signedVolumeMm3 = computeSignedPositionsVolumeMm3(rawPositions);
+
+  return buildParsedMeshPayload(rawPositions, signedVolumeMm3, '3MF Mesh');
 }
 
 async function tryParseMeshFromFile(file, ext) {
@@ -1176,6 +1396,18 @@ export function calculateLiveFirestorePricing({
   };
 }
 
+const ENDER3_SECONDS_PER_GRAM = {
+  PLA: 154,
+  PETG: 185,
+  TPU: 275,
+};
+
+const ENDER3_LAYER_OVERHEAD_SECONDS = {
+  PLA: 4.1,
+  PETG: 4.8,
+  TPU: 6.8,
+};
+
 /**
  * Computes complete client-side analysis & quotation compatible with Quote.js and CartContext.js.
  */
@@ -1196,43 +1428,59 @@ export function buildBrowserSliceResult({
 }) {
   const matObj =
     materials.find((m) => m.id === materialId) || getMaterialById(materialId);
-  const density = Number(matObj?.densityGcm3 || 1.24);
+  const density = Number(matObj?.densityGcm3 || (materialId === 'PETG' ? 1.27 : 1.24));
   const layerNum = Number.parseFloat(layerHeight) || 0.2;
-  const layerSpec =
-    LAYER_HEIGHTS.find((l) => l.value === String(layerHeight)) ||
-    LAYER_HEIGHTS.find((l) => Number.parseFloat(l.value) === layerNum) ||
-    LAYER_HEIGHTS[1];
 
   const clampedScale = Math.min(500, Math.max(10, Number(scalePercent) || 100));
   const unitMul = Number(unitMultiplier) || 1;
   const linearScale = (clampedScale / 100) * unitMul;
   const volumeScale = Math.pow(linearScale, 3);
-  const clampedInfill = Math.min(100, Math.max(10, Number(infill) || 20));
-  const clampedWalls = Math.min(6, Math.max(2, Number(wallLoops) || 2));
+  const clampedInfill = Math.min(100, Math.max(5, Number(infill) || 20));
+  const clampedWalls = Math.min(6, Math.max(1, Number(wallLoops) || 2));
   const qty = Math.min(ENDER3_V3_SE_SPEC.maxQuantity, Math.max(1, Math.floor(Number(quantity) || 1)));
   const supportsEnabled = supportsMode !== 'disabled';
 
-  const baseDims = parsed?.dimensions || { lengthMm: 40, widthMm: 30, heightMm: 25 };
-  const scaledLenMm = Math.max(0.5, Math.round(baseDims.lengthMm * linearScale * 10) / 10);
-  const scaledWidMm = Math.max(0.5, Math.round(baseDims.widthMm * linearScale * 10) / 10);
-  const scaledHgtMm = Math.max(0.5, Math.round(baseDims.heightMm * linearScale * 10) / 10);
-  const scaledVolumeCm3 = Math.max(0.1, Number(parsed?.volumeCm3 || 10) * volumeScale);
+  const baseDims =
+    parsed?.exactDimensions || parsed?.dimensions || { lengthMm: 40, widthMm: 30, heightMm: 25 };
+  const scaledLenMm = Math.max(0.2, Math.round(baseDims.lengthMm * linearScale * 10) / 10);
+  const scaledWidMm = Math.max(0.2, Math.round(baseDims.widthMm * linearScale * 10) / 10);
+  const scaledHgtMm = Math.max(0.2, Math.round(baseDims.heightMm * linearScale * 10) / 10);
+  const scaledVolumeCm3 = Math.max(0.05, Number(parsed?.volumeCm3 || 10) * volumeScale);
 
-  const wallShellBonus = (clampedWalls - 2) * 0.04;
-  const baseShellRatio = 0.3;
-  const effectiveFillRatio = Math.min(
-    1,
-    baseShellRatio +
-      wallShellBonus +
-      (1 - baseShellRatio - wallShellBonus) * (clampedInfill / 100)
+  const fallbackAreaCm2 =
+    ((2 *
+      (scaledLenMm * scaledWidMm +
+        scaledWidMm * scaledHgtMm +
+        scaledLenMm * scaledHgtMm)) /
+      100) *
+    1.15;
+  const scaledAreaCm2 =
+    Number(parsed?.surfaceAreaCm2) > 0
+      ? Number(parsed.surfaceAreaCm2) * linearScale * linearScale
+      : fallbackAreaCm2;
+  const scaledOverhangVolCm3 = Math.max(0, Number(parsed?.overhangVolumeCm3 || 0) * volumeScale);
+  const scaledOverhangAreaCm2 = Math.max(
+    0,
+    Number(parsed?.overhangAreaCm2 || 0) * linearScale * linearScale
   );
 
-  const perUnitFilamentGrams =
-    Math.round(Math.max(0.5, scaledVolumeCm3 * density * effectiveFillRatio) * 10) / 10;
-  const totalFilamentGrams = Math.round(perUnitFilamentGrams * qty * 10) / 10;
-  const supportWeightGrams = supportsEnabled
-    ? Math.round(totalFilamentGrams * 0.08 * 10) / 10
-    : 0;
+  // Creality Print Ender-3 V3 SE shell + infill mass model (0.4mm nozzle)
+  const tShellCm = 0.052 + (clampedWalls - 1) * 0.042;
+  const shellRatio = 1 - Math.exp(-(scaledAreaCm2 * tShellCm) / scaledVolumeCm3);
+  const shellVolCm3 = scaledVolumeCm3 * shellRatio;
+  const coreVolCm3 = Math.max(0, scaledVolumeCm3 - shellVolCm3);
+  const unitModelCm3 = shellVolCm3 + coreVolCm3 * (clampedInfill / 100);
+  const flowCorr = materialId === 'TPU' ? 1.0 : 0.96;
+  const unitModelGrams = unitModelCm3 * density * flowCorr + 0.09;
+  const unitSupportGrams =
+    supportsEnabled && scaledOverhangVolCm3 > 0.15
+      ? (scaledOverhangVolCm3 * 0.17 + scaledOverhangAreaCm2 * 0.02) * density
+      : 0;
+  const unitGramsExact = unitModelGrams + unitSupportGrams;
+
+  const perUnitFilamentGrams = Math.round(Math.max(0.2, unitGramsExact) * 10) / 10;
+  const totalFilamentGrams = Math.round(Math.max(0.2, unitGramsExact * qty) * 10) / 10;
+  const supportWeightGrams = Math.round(unitSupportGrams * qty * 10) / 10;
   const filamentLengthMeters = Math.round((totalFilamentGrams / 2.98) * 100) / 100;
 
   const layout = computeBrowserPlateLayout({
@@ -1242,22 +1490,21 @@ export function buildBrowserSliceResult({
     quantity: qty,
   });
 
-  const baseMinutesPerCm3 = 2.1;
-  const supportTimeFactor = supportsEnabled ? 1.12 : 1.0;
-  const perUnitSeconds = Math.max(
-    300,
-    Math.round(
-      scaledVolumeCm3 *
-        baseMinutesPerCm3 *
-        (0.55 + 0.45 * effectiveFillRatio) *
-        layerSpec.timeMultiplier *
-        supportTimeFactor *
-        60
-    )
-  );
-  const plateSwapSeconds = Math.max(0, (layout.requiredPlates || 1) - 1) * 180;
-  const estimatedPrintTimeSeconds = perUnitSeconds * qty + plateSwapSeconds;
+  const matSecPerGram = ENDER3_SECONDS_PER_GRAM[materialId] || 165;
+  const baseLayerSec = ENDER3_LAYER_OVERHEAD_SECONDS[materialId] || 4.3;
+  const lhScale = Math.pow(0.2 / Math.max(0.08, layerNum), 0.9);
   const totalLayerCount = Math.max(1, Math.round(scaledHgtMm / Math.max(0.08, layerNum)));
+  const xyFactor = Math.min(1.0, Math.max(0.28, Math.max(scaledLenMm, scaledWidMm) / 45.0));
+  const layerOverheadSec = baseLayerSec * xyFactor;
+  const perUnitSeconds =
+    unitGramsExact * matSecPerGram * lhScale +
+    unitSupportGrams * 90 +
+    totalLayerCount * layerOverheadSec;
+  const batchEfficiency = qty === 1 ? 1.0 : Math.max(0.86, 1.0 - 0.04 * Math.min(4, qty - 1));
+  const estimatedPrintTimeSeconds = Math.max(
+    60,
+    Math.round(qty * perUnitSeconds * batchEfficiency + 50)
+  );
 
   const pricing = calculateLiveFirestorePricing({
     materialId,

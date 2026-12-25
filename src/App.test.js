@@ -1087,6 +1087,76 @@ test('calculateLiveFirestorePricing and buildBrowserSliceResult compute Firestor
   expect(oversized.sliceResult.printable).toBe(false);
   expect(oversized.sliceResult.quotationToken).toBeNull();
   expect(oversized.sliceResult.safety.fatalBlockers.length).toBeGreaterThan(0);
+
+  // Calibrated Ender-3 V3 SE weight & time physics assertions across shape regimes
+  const cubePla = buildBrowserSliceResult({
+    parsed: {
+      fileExtension: 'stl',
+      volumeCm3: 8.0,
+      surfaceAreaCm2: 24.0,
+      dimensions: { lengthMm: 20, widthMm: 20, heightMm: 20 },
+    },
+    materialId: 'PLA',
+    layerHeight: '0.2',
+    infill: 20,
+    quantity: 1,
+    pricingConfig: firestorePricing,
+  });
+  expect(cubePla.sliceResult.slicing.totalFilamentGrams).toBeGreaterThanOrEqual(3.5);
+  expect(cubePla.sliceResult.slicing.totalFilamentGrams).toBeLessThanOrEqual(4.5);
+  expect(cubePla.sliceResult.slicing.estimatedPrintTimeSeconds).toBeGreaterThanOrEqual(650);
+  expect(cubePla.sliceResult.slicing.estimatedPrintTimeSeconds).toBeLessThanOrEqual(1100);
+
+  const cubeTpu = buildBrowserSliceResult({
+    parsed: {
+      fileExtension: 'stl',
+      volumeCm3: 8.0,
+      surfaceAreaCm2: 24.0,
+      dimensions: { lengthMm: 20, widthMm: 20, heightMm: 20 },
+    },
+    materialId: 'TPU',
+    layerHeight: '0.2',
+    infill: 20,
+    quantity: 1,
+    pricingConfig: { ...firestorePricing, machineHourlyRateByMaterialInr: { ...firestorePricing.machineHourlyRateByMaterialInr, TPU: 45 } },
+  });
+  expect(cubeTpu.sliceResult.slicing.estimatedPrintTimeSeconds).toBeGreaterThan(
+    cubePla.sliceResult.slicing.estimatedPrintTimeSeconds * 1.4
+  );
+
+  const hollowPart = buildBrowserSliceResult({
+    parsed: {
+      fileExtension: 'stl',
+      volumeCm3: 6.85,
+      surfaceAreaCm2: 79.04,
+      dimensions: { lengthMm: 32, widthMm: 32, heightMm: 22 },
+    },
+    materialId: 'PLA',
+    layerHeight: '0.2',
+    infill: 20,
+    quantity: 1,
+    pricingConfig: firestorePricing,
+  });
+  expect(hollowPart.sliceResult.slicing.totalFilamentGrams).toBeGreaterThanOrEqual(5.8);
+  expect(hollowPart.sliceResult.slicing.totalFilamentGrams).toBeLessThanOrEqual(8.5);
+
+  const largePart = buildBrowserSliceResult({
+    parsed: {
+      fileExtension: 'stl',
+      volumeCm3: 456,
+      surfaceAreaCm2: 853.6,
+      dimensions: { lengthMm: 200, widthMm: 190, heightMm: 12 },
+    },
+    materialId: 'PLA',
+    layerHeight: '0.2',
+    infill: 20,
+    quantity: 1,
+    pricingConfig: firestorePricing,
+  });
+  expect(largePart.sliceResult.slicing.totalFilamentGrams).toBeGreaterThanOrEqual(160);
+  expect(largePart.sliceResult.slicing.totalFilamentGrams).toBeLessThanOrEqual(200);
+  expect(largePart.sliceResult.slicing.estimatedPrintTimeSeconds).toBeGreaterThanOrEqual(25000);
+  expect(largePart.sliceResult.slicing.estimatedPrintTimeSeconds).toBeLessThanOrEqual(33000);
 });
 
 test('Quote page quotes locally using Firestore pricing in browser-only mode without backend requests', async () => {
